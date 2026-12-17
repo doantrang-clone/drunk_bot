@@ -15,6 +15,7 @@ EXTENSIONS = (
     "drunk_feature",
     "bj_feature",
     "social_economy",
+    "admin_feature",
 )
 
 
