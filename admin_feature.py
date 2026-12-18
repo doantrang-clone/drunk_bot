@@ -1,3 +1,4 @@
+import os
 import sqlite3
 import discord
 from discord import app_commands
@@ -13,6 +14,21 @@ from core_db import (
 
 DIVIDER = "────────────────────────"
 USER_DATA_TABLES = ("players", "decorations", "farm_plots", "inventory")
+DEFAULT_NOTICE_TITLE = 'THÔNG BÁO TỪ "PANDEMONIUM BAR"'
+DEFAULT_NOTICE_EMOJI = "<a:wine_glass_party:1581963217050271764>"
+DEFAULT_NOTICE_GIF = "https://i.redd.it/1grkhobano6i1.gif"
+
+
+def _extra_owner_ids() -> set[int]:
+    raw = os.getenv("BOT_OWNER_IDS", "").strip()
+    if not raw:
+        return set()
+    ids: set[int] = set()
+    for part in raw.split(","):
+        p = part.strip()
+        if p.isdigit():
+            ids.add(int(p))
+    return ids
 
 
 def _existing_tables(conn: sqlite3.Connection) -> set[str]:
@@ -85,6 +101,92 @@ class AdminCog(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         init_db()
+
+    async def _is_bot_owner(self, user: discord.abc.User) -> bool:
+        if user.id in _extra_owner_ids():
+            return True
+        if self.bot.owner_id and user.id == self.bot.owner_id:
+            return True
+        if self.bot.owner_ids and user.id in self.bot.owner_ids:
+            return True
+        try:
+            app_info = await self.bot.application_info()
+            if app_info.owner and app_info.owner.id == user.id:
+                return True
+            if app_info.team and any(m.id == user.id for m in app_info.team.members):
+                return True
+        except discord.HTTPException:
+            pass
+        return await self.bot.is_owner(user)
+
+    @app_commands.command(name="notice", description="[Owner] Gửi thông báo dưới danh nghĩa bot")
+    @app_commands.describe(
+        message="Nội dung thông báo (dùng \\n để xuống dòng)",
+        title="Tiêu đề thông báo (tuỳ chọn)",
+        channel="Kênh gửi thông báo (mặc định là kênh hiện tại)",
+        gif_url="Link GIF tuỳ chọn (mặc định dùng GIF của Pandemonium Bar)",
+    )
+    async def notice_cmd(
+        self,
+        interaction: discord.Interaction,
+        message: str,
+        title: str = DEFAULT_NOTICE_TITLE,
+        channel: discord.TextChannel = None,
+        gif_url: str = DEFAULT_NOTICE_GIF,
+    ):
+        if not await self._is_bot_owner(interaction.user):
+            await interaction.response.send_message(
+                "❌ Chỉ **Owner** của bot mới có thể dùng lệnh `/notice`.",
+                ephemeral=True,
+            )
+            return
+
+        target_channel = channel or interaction.channel
+        if not isinstance(target_channel, discord.TextChannel):
+            await interaction.response.send_message(
+                "❌ Không thể gửi thông báo vào kênh này.",
+                ephemeral=True,
+            )
+            return
+
+        formatted_msg = message.replace("\\n", "\n").strip()
+        if not formatted_msg:
+            await interaction.response.send_message(
+                "❌ Nội dung thông báo không được để trống.",
+                ephemeral=True,
+            )
+            return
+
+        clean_title = title.strip() or DEFAULT_NOTICE_TITLE
+        embed = discord.Embed(
+            title=f"{DEFAULT_NOTICE_EMOJI} {clean_title}",
+            description=f"{formatted_msg}\n{DIVIDER}",
+            color=discord.Color.from_rgb(185, 38, 62),
+        )
+
+        chosen_gif = (gif_url or "").strip() or DEFAULT_NOTICE_GIF
+        if chosen_gif.startswith(("http://", "https://")):
+            embed.set_image(url=chosen_gif)
+
+        embed.set_footer(
+            text=f"{self.bot.user.display_name if self.bot.user else 'Pandemonium Bar'} • Thông báo chính thức"
+        )
+
+        allowed = discord.AllowedMentions.none()
+
+        try:
+            await target_channel.send(embed=embed, allowed_mentions=allowed)
+        except discord.Forbidden:
+            await interaction.response.send_message(
+                f"❌ Bot không có quyền gửi tin nhắn/embed tại {target_channel.mention}.",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.send_message(
+            f"✅ Đã gửi thông báo dưới danh nghĩa bot tới {target_channel.mention}.",
+            ephemeral=True,
+        )
 
     @app_commands.command(name="drop", description="[Admin] Ban phát Xu hoặc Đô cho một thành viên")
     @app_commands.default_permissions(administrator=True)
@@ -180,7 +282,6 @@ class AdminCog(commands.Cog):
             await interaction.response.send_message(embed=embed, ephemeral=True)
             return
 
-        # mode == "all" -> yêu cầu xác nhận trước khi xoá toàn bộ
         warn_embed = discord.Embed(
             title="⚠️ XÁC NHẬN XOÁ TOÀN BỘ DỮ LIỆU",
             description=(
