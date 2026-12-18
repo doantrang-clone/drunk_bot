@@ -1,10 +1,11 @@
-from datetime import datetime, timedelta, timezone
+from __future__ import annotations
+
+import asyncio
 import os
 import random
 import re
 import sqlite3
 import discord
-from discord import app_commands
 from discord.ext import commands
 
 try:
@@ -33,32 +34,31 @@ DESTRUCTION_LOSE_CONSOLATION_COINS = 50
 DESTRUCTION_TITLE_KEY = "title_alcohol_demon"
 DESTRUCTION_TITLE_LABEL = "👹 Quỷ Cồn"
 
+TURN_SKIP_SECONDS = 120
+MATCH_IDLE_CANCEL_SECONDS = 300
+
 MAX_HAND_SIZE = 6
 DRAW_CARD_BASE_COST = 10
 DRAW_CARD_STEP_COST = 5
 MAX_UPGRADE_LEVEL = 10
 
 XI_DACH_UNLOCK_COINS = 1000
-BAR_WIDTH = 12
-DIVIDER = "────────────────────────"
+BAR_WIDTH = 8
+DIVIDER = "────────────────"
 
-COIN_EMOJI = (
-    os.getenv("COIN_EMOJI")
-    or _CORE_COIN_EMOJI
-    or "🪙"
-).strip()
+WINE_GLASS_EMOJI = "<a:wine_glass_party:1581963217050271764>"
+WINE_GLASS_PARTIAL_EMOJI = discord.PartialEmoji(
+    name="wine_glass_party", id=1581963217050271764, animated=True
+)
+
+COIN_EMOJI = (os.getenv("COIN_EMOJI") or _CORE_COIN_EMOJI or "🪙").strip()
 COIN_EMOJI_ID = int(os.getenv("COIN_EMOJI_ID", "1581959418613080095"))
 COIN_EMOJI_NAME = os.getenv("COIN_EMOJI_NAME", "Cat_coins")
 COIN_EMOJI_ANIMATED = os.getenv("COIN_EMOJI_ANIMATED", "true").lower() in ("1", "true", "yes")
 
 
 def get_coin_emoji() -> str:
-    return (
-        os.getenv("COIN_EMOJI")
-        or _CORE_COIN_EMOJI
-        or COIN_EMOJI
-        or "🪙"
-    ).strip()
+    return (os.getenv("COIN_EMOJI") or _CORE_COIN_EMOJI or COIN_EMOJI or "🪙").strip()
 
 
 def coin_text(amount: int | str | None = None) -> str:
@@ -69,7 +69,6 @@ def coin_text(amount: int | str | None = None) -> str:
 
 
 def sanitize_select_desc(text: str) -> str:
-    # Discord SelectOption.description không render custom emoji (<:name:id> / <a:name:id>)
     cleaned = re.sub(r"<a?:[A-Za-z0-9_]+:[0-9]+>", "🪙", text)
     cleaned = " ".join(cleaned.split())
     return cleaned[:100]
@@ -81,10 +80,9 @@ def get_coin_button_emoji() -> discord.PartialEmoji | str:
         body = emoji[1:-1]
         parts = body.split(":")
         if len(parts) == 3 and parts[2].isdigit():
-            animated = parts[0] == "a"
-            name = parts[1]
-            emoji_id = int(parts[2])
-            return discord.PartialEmoji(name=name, id=emoji_id, animated=animated)
+            return discord.PartialEmoji(
+                name=parts[1], id=int(parts[2]), animated=(parts[0] == "a")
+            )
     return emoji
 
 
@@ -139,7 +137,7 @@ def get_femme_action_lines() -> dict[str, list[str]]:
 FEMME_ACTION_LINES = get_femme_action_lines()
 
 # ==========================================
-# 2. 30 LOẠI ĐỒ UỐNG
+# 2. ĐỒ UỐNG (30 GỐC + 10 RIÊNG HUỶ DIỆT)
 # ==========================================
 DRINKS = [
     {"name": "Sương Sớm Địa Ngục", "abv": 4, "coins": 2, "emoji": "💦"},
@@ -174,8 +172,21 @@ DRINKS = [
     {"name": "Giọt Lệ Nữ Thần Say", "abv": 85, "coins": 55, "emoji": "💎"},
 ]
 
+DESTRUCTION_DRINKS = [
+    {"name": "Tro Cốt Ác Quỷ", "abv": 108, "coins": 60, "emoji": "🔥"},
+    {"name": "Máu Quỷ Đêm Đen", "abv": 115, "coins": 64, "emoji": "🩸"},
+    {"name": "Rượu Băng Vực Thẳm", "abv": 122, "coins": 68, "emoji": "🧊"},
+    {"name": "Huyết Tế Pandemonium", "abv": 128, "coins": 72, "emoji": "🍷"},
+    {"name": "Tinh Hoa Luyện Ngục", "abv": 135, "coins": 76, "emoji": "🌋"},
+    {"name": "Nọc Độc Hoàng Hôn", "abv": 142, "coins": 80, "emoji": "🐍"},
+    {"name": "Giọt Lệ Tử Thần", "abv": 149, "coins": 85, "emoji": "💀"},
+    {"name": "Hồ Ly Hắc Ám", "abv": 156, "coins": 90, "emoji": "🦊"},
+    {"name": "Tửu Thần Sụp Đổ", "abv": 165, "coins": 95, "emoji": "👑"},
+    {"name": "Tuyệt Diệt Chi Tửu", "abv": 174, "coins": 105, "emoji": "💥"},
+]
+
 # ==========================================
-# 3. 28 THẺ BÀI & CẤU HÌNH ĐỘ KHÓ
+# 3. THẺ BÀI (28 GỐC + 20 RIÊNG HUỶ DIỆT) & ĐỘ KHÓ
 # ==========================================
 GLASS_TARGET_CARDS = {"check", "surge"}
 
@@ -201,7 +212,7 @@ CARD_SPECS = {
     "phantom_veil": ("🌫️ Phantom Veil", 10, lambda c: f"Ẩn lại các ly đã soi và nhận +10 {c} (+3/cấp Hỗ Trợ)."),
     "starlight_drop": ("💎 Starlight Drop", 15, lambda c: f"Nhận +12 {c} (+3/cấp Hỗ Trợ) và giảm 8 độ say (+3/cấp Giải)."),
     "equalizer": ("⚖️ Equalizer", 25, lambda c: "Đưa độ say của người đang cao hơn về mức trung bình 2 bên."),
-    "viper_sting": ("🐍 Viper Sting", 15, lambda c: f"Ép Femme +12 ABV (+4/cấp Công) và nhận +8 {c} (+2/cấp Công)."),
+    "viper_sting": ("🐍 Viper Sting", 15, lambda c: "Ép Femme +12 ABV (+4/cấp Công) và nhận +8 xu (+2/cấp Công)."),
     "nightcap_calm": ("🌙 Nightcap Calm", 20, lambda c: "Giảm 18 độ say cho bạn (+5/cấp Giải), Femme cũng giảm 6 độ say."),
     "wild_mix": ("🎲 Wild Mix", 10, lambda c: f"Trộn ngẫu nhiên các hiệu ứng +ABV / +{c} đang gắn trên 3 ly."),
     "ember_ward": ("🕯️ Ember Ward", 15, lambda c: f"Tăng +12 ngưỡng chịu đựng (+3/cấp Hỗ Trợ) và nhận +8 {c}."),
@@ -210,29 +221,63 @@ CARD_SPECS = {
     "overdrive": ("⚡ Overdrive", 20, lambda c: f"Femme +18 ABV (+4/cấp Công) và bạn nhận +14 {c} (+3/cấp Hỗ Trợ)."),
 }
 
+DESTRUCTION_CARD_SPECS = {
+    "d_revive_ally": ("💖 Hồn Đăng Tái Sinh", 0, lambda c: "Hồi sinh đồng đội (1 mạng, 0 ABV). Chỉ Dual, tỉ lệ tặng rất thấp."),
+    "d_ally_shield": ("🛡️ Giáp Đồng Minh", 0, lambda c: "Tăng +35 ngưỡng chịu đựng cho đồng đội. Chỉ Dual."),
+    "d_ally_sober": ("🌿 Giải Rượu Đồng Đội", 0, lambda c: "Giảm 35 độ say cho đồng đội. Chỉ Dual."),
+    "d_ally_share_abv": ("🔗 Chia Sẻ Cơn Say", 15, lambda c: "Chuyển 30% độ say của bạn sang đồng đội. Chỉ Dual."),
+    "d_ally_coin_link": ("🤝 Khế Ước Tiền Tài", 0, lambda c: f"Đồng đội nhận +120 {c}, bạn +60 {c}. Chỉ Dual."),
+    "d_ally_cleanse_stack": ("✨ Thanh Tẩy Kép", 0, lambda c: "Xoá buff xấu & giảm 20 say cho đồng đội. Chỉ Dual."),
+    "d_ally_haste": ("⚡ Tiếp Sức Lượt", 0, lambda c: "Hoàn lượt rút thẻ cho đồng đội & +50 xu. Chỉ Dual."),
+    "d_nuke_stack": ("💣 Nổ Cồn Cộng Dồn", 20, lambda c: "Ép Femme +45 ABV (cộng dồn x2 trong lượt)."),
+    "d_nuke_mult": ("✖️ Nhân Lên Tận Diệt", 25, lambda c: "Nhân sát thương ép Femme kế tiếp x1.5 (tối đa x2)."),
+    "d_nuke_overclock": ("☢️ Quá Tải Linh Hồn", 30, lambda c: "Ép Femme +65 ABV, bạn +25 ABV."),
+    "d_nuke_hellfire": ("🔥 Hoả Ngục Liên Hoàn", 35, lambda c: "Ép Femme +55 ABV & gắn +20 ABV lên ly kế."),
+    "d_nuke_shatter": ("🔨 Phá Vỡ Ngưỡng", 20, lambda c: "Ép Femme +40 ABV + xoá toàn bộ buff ly."),
+    "d_nuke_vortex": ("🌀 Xoáy Cồn Địa Ngục", 25, lambda c: "Ép Femme +50 ABV & hút 25 say từ Femme."),
+    "d_nuke_eclipse": ("🌑 Nhật Thực Đẫm Máu", 40, lambda c: "Ép Femme +80 ABV, bạn +35 ABV."),
+    "d_nuke_cataclysm": ("☄️ Thiên Thạch Say", 45, lambda c: "Ép Femme +95 ABV, nhận +150 xu."),
+    "d_stack_amp": ("📈 Khuếch Đại Cồn", 15, lambda c: f"Tăng thưởng xu ly kế +50% (tối đa x2) & +{c} 80."),
+    "d_stack_focus": ("🎯 Tập Trung Tuyệt Đối", 10, lambda c: "Soi cả 3 ly & tăng +20 ABV cho ly có ABV cao nhất."),
+    "d_stack_purify": ("🧊 Lọc Rượu Cấp Tốc", 15, lambda c: "Giảm 40 độ say của bạn, đổi lại -15 ngưỡng."),
+    "d_stack_vault": ("🏦 Hầm Rượu Quỷ", 0, lambda c: f"Nhận ngay +200 {c}, tăng +15 ABV."),
+    "d_stack_surge_all": ("🥂 Dâng Trào 3 Ly", 10, lambda c: f"Gắn +25 ABV & +40 {c} cho cả 3 ly."),
+}
 
-def build_cards_dict() -> dict[str, dict]:
+DESTRUCTION_REVIVE_WEIGHT = 1
+DESTRUCTION_NORMAL_CARD_WEIGHT = 12
+
+
+def get_drink_pool_for_difficulty(difficulty: str) -> list[dict]:
+    if difficulty == "destruction":
+        return DRINKS + DESTRUCTION_DRINKS
+    return DRINKS
+
+
+def get_card_specs_for_difficulty(difficulty: str) -> dict[str, tuple]:
+    if difficulty == "destruction":
+        merged = dict(CARD_SPECS)
+        merged.update(DESTRUCTION_CARD_SPECS)
+        return merged
+    return CARD_SPECS
+
+
+def build_cards_dict(difficulty: str = "easy") -> dict[str, dict]:
     emoji = get_coin_emoji()
+    specs = get_card_specs_for_difficulty(difficulty)
     return {
-        key: {
-            "name": name,
-            "desc": desc_fn(emoji),
-            "min_intox": min_intox,
-        }
-        for key, (name, min_intox, desc_fn) in CARD_SPECS.items()
+        key: {"name": name, "desc": desc_fn(emoji), "min_intox": min_intox}
+        for key, (name, min_intox, desc_fn) in specs.items()
     }
 
 
-def get_card_info(card_key: str) -> dict:
-    name, min_intox, desc_fn = CARD_SPECS[card_key]
-    return {
-        "name": name,
-        "desc": desc_fn(get_coin_emoji()),
-        "min_intox": min_intox,
-    }
+def get_card_info(card_key: str, difficulty: str = "destruction") -> dict:
+    specs = get_card_specs_for_difficulty(difficulty)
+    name, min_intox, desc_fn = specs[card_key]
+    return {"name": name, "desc": desc_fn(get_coin_emoji()), "min_intox": min_intox}
 
 
-CARDS = build_cards_dict()
+CARDS = build_cards_dict("easy")
 
 DRUNK_DIFFICULTIES = {
     "easy": {
@@ -268,21 +313,72 @@ DRUNK_DIFFICULTIES = {
 }
 
 FEMME_LETHAL_CARDS = [
-    "cool_off",
-    "soul_transfer",
-    "double_force",
-    "sober_sip",
-    "midnight_pour",
-    "mirror_reflux",
-    "equalizer",
-    "viper_sting",
-    "nightcap_calm",
-    "overdrive",
+    "cool_off", "soul_transfer", "double_force", "sober_sip", "midnight_pour",
+    "mirror_reflux", "equalizer", "viper_sting", "nightcap_calm", "overdrive",
 ]
+
+# ==========================================
+# 4. REGISTRY CHỐNG KẸT (MENU / LOBBY / MATCH)
+# ==========================================
+ACTIVE_DRUNK_MENUS: dict[tuple[str, int], discord.ui.View] = {}
+ACTIVE_DRUNK_LOBBIES: dict[tuple[str, int], "DrunkDualLobbyView"] = {}
+ACTIVE_DRUNK_GAMES: dict[tuple[str, int], "DrunkGameView"] = {}
+
+
+def register_drunk_menu(view: discord.ui.View, user_id: int, message_id: int | None = None) -> None:
+    ACTIVE_DRUNK_MENUS[("user", user_id)] = view
+    if message_id is not None:
+        ACTIVE_DRUNK_MENUS[("msg", message_id)] = view
+
+
+def unregister_drunk_menu(view: discord.ui.View) -> None:
+    for k, existing in list(ACTIVE_DRUNK_MENUS.items()):
+        if existing is view:
+            ACTIVE_DRUNK_MENUS.pop(k, None)
+
+
+def _lobby_keys(lobby: "DrunkDualLobbyView") -> list[tuple[str, int]]:
+    keys: list[tuple[str, int]] = [("user", lobby.host.id)]
+    if lobby.partner is not None:
+        keys.append(("user", lobby.partner.id))
+    if lobby.message is not None:
+        keys.append(("msg", lobby.message.id))
+    return keys
+
+
+def register_drunk_lobby(lobby: "DrunkDualLobbyView") -> None:
+    for k in _lobby_keys(lobby):
+        ACTIVE_DRUNK_LOBBIES[k] = lobby
+
+
+def unregister_drunk_lobby(lobby: "DrunkDualLobbyView") -> None:
+    for k, existing in list(ACTIVE_DRUNK_LOBBIES.items()):
+        if existing is lobby:
+            ACTIVE_DRUNK_LOBBIES.pop(k, None)
+
+
+def _match_keys(view: "DrunkGameView") -> list[tuple[str, int]]:
+    keys: list[tuple[str, int]] = [("user", view.player.id)]
+    if view.is_dual and view.partner:
+        keys.append(("user", view.partner.id))
+    if view.message is not None:
+        keys.append(("msg", view.message.id))
+    return keys
+
+
+def register_drunk_game(view: "DrunkGameView") -> None:
+    for k in _match_keys(view):
+        ACTIVE_DRUNK_GAMES[k] = view
+
+
+def unregister_drunk_game(view: "DrunkGameView") -> None:
+    for k, existing in list(ACTIVE_DRUNK_GAMES.items()):
+        if existing is view:
+            ACTIVE_DRUNK_GAMES.pop(k, None)
 
 
 # ==========================================
-# 4. LỚP TRỢ GIÚP DATABASE & TIỆN ÍCH
+# 5. DATABASE & TIỆN ÍCH
 # ==========================================
 class DrunkStorage:
     def __init__(self, bot: commands.Bot):
@@ -294,11 +390,9 @@ class DrunkStorage:
         external_db = getattr(self.bot, "db", None)
         if external_db is not None and getattr(external_db, "conn", None) is not None:
             return external_db.conn
-
         external_conn = getattr(self.bot, "conn", None)
         if external_conn is not None:
             return external_conn
-
         if self._own_conn is None:
             self._own_conn = sqlite3.connect(DB_PATH)
             self._own_conn.row_factory = sqlite3.Row
@@ -306,8 +400,7 @@ class DrunkStorage:
         return self._own_conn
 
     def ensure_ready(self):
-        c = self.conn
-        self._ensure_schema(c)
+        self._ensure_schema(self.conn)
 
     @staticmethod
     def _ensure_schema(conn: sqlite3.Connection):
@@ -376,10 +469,7 @@ class DrunkStorage:
         self, conn: sqlite3.Connection, user_id: int, coins: int, cur_unlocked: int
     ) -> tuple[int, bool]:
         if coins >= XI_DACH_UNLOCK_COINS and not cur_unlocked:
-            conn.execute(
-                "UPDATE players SET bj_unlocked = 1 WHERE user_id = ?",
-                (user_id,),
-            )
+            conn.execute("UPDATE players SET bj_unlocked = 1 WHERE user_id = ?", (user_id,))
             return 1, True
         return cur_unlocked, False
 
@@ -393,12 +483,8 @@ class DrunkStorage:
         external_db = getattr(self.bot, "db", None)
         if external_db is not None and hasattr(external_db, "get_player"):
             return external_db.get_player(
-                user_id,
-                display_name=display_name,
-                avatar_url=avatar_url,
-                username=username,
+                user_id, display_name=display_name, avatar_url=avatar_url, username=username
             )
-
         conn = self.conn
         self._ensure_schema(conn)
         row = conn.execute(
@@ -427,49 +513,24 @@ class DrunkStorage:
                     (user_id, safe_user, safe_name, safe_avatar),
                 )
             return {
-                "user_id": user_id,
-                "username": safe_user,
-                "display_name": safe_name,
-                "avatar_url": safe_avatar,
-                "level": 1,
-                "xp": 0,
-                "coins": 0,
-                "atk_lvl": 0,
-                "heal_lvl": 0,
-                "sup_lvl": 0,
-                "wins": 0,
-                "win_streak": 0,
-                "max_win_streak": 0,
-                "bj_unlocked": 0,
-                "last_daily": "",
-                "drunk_buff_reduction": 0,
-                "just_unlocked_bj": False,
+                "user_id": user_id, "username": safe_user, "display_name": safe_name,
+                "avatar_url": safe_avatar, "level": 1, "xp": 0, "coins": 0,
+                "atk_lvl": 0, "heal_lvl": 0, "sup_lvl": 0, "wins": 0,
+                "win_streak": 0, "max_win_streak": 0, "bj_unlocked": 0,
+                "last_daily": "", "drunk_buff_reduction": 0, "just_unlocked_bj": False,
             }
-
         data = dict(row)
         data["just_unlocked_bj"] = False
-        updates = []
-        params = []
-        if username and username.strip() and username.strip() != data.get("username"):
-            updates.append("username = ?")
-            params.append(username.strip())
-            data["username"] = username.strip()
-        if display_name and display_name.strip() and display_name.strip() != data.get("display_name"):
-            updates.append("display_name = ?")
-            params.append(display_name.strip())
-            data["display_name"] = display_name.strip()
-        if avatar_url and avatar_url.strip() and avatar_url.strip() != data.get("avatar_url"):
-            updates.append("avatar_url = ?")
-            params.append(avatar_url.strip())
-            data["avatar_url"] = avatar_url.strip()
-
+        updates, params = [], []
+        for col, val in (("username", username), ("display_name", display_name), ("avatar_url", avatar_url)):
+            if val and val.strip() and val.strip() != data.get(col):
+                updates.append(f"{col} = ?")
+                params.append(val.strip())
+                data[col] = val.strip()
         with conn:
             if updates:
                 params.append(user_id)
-                conn.execute(
-                    f"UPDATE players SET {', '.join(updates)} WHERE user_id = ?",
-                    params,
-                )
+                conn.execute(f"UPDATE players SET {', '.join(updates)} WHERE user_id = ?", params)
             new_un, just_un = self._sync_bj_unlock_in_tx(
                 conn, user_id, data["coins"], data.get("bj_unlocked", 0)
             )
@@ -481,23 +542,18 @@ class DrunkStorage:
         external_db = getattr(self.bot, "db", None)
         if external_db is not None and hasattr(external_db, "spend_coins"):
             return external_db.spend_coins(user_id, cost)
-
         data = self.get_player(user_id)
         if data["coins"] < cost:
             return False, data["coins"]
         new_coins = data["coins"] - cost
         with self.conn:
-            self.conn.execute(
-                "UPDATE players SET coins = ? WHERE user_id = ?",
-                (new_coins, user_id),
-            )
+            self.conn.execute("UPDATE players SET coins = ? WHERE user_id = ?", (new_coins, user_id))
         return True, new_coins
 
     def grant_destruction_title(self, user_id: int) -> bool:
         external_db = getattr(self.bot, "db", None)
         if external_db is not None and hasattr(external_db, "grant_destruction_title"):
             return external_db.grant_destruction_title(user_id)
-
         try:
             with self.conn:
                 row = self.conn.execute(
@@ -515,46 +571,32 @@ class DrunkStorage:
             return False
 
     def record_match(
-        self,
-        user_id: int,
-        earned_coins: int,
-        earned_xp: int,
-        outcome: str | None = None,
-        game_mode: str = "drunk",
+        self, user_id: int, earned_coins: int, earned_xp: int,
+        outcome: str | None = None, game_mode: str = "drunk",
     ) -> dict:
         external_db = getattr(self.bot, "db", None)
         if external_db is not None and hasattr(external_db, "record_match"):
             return external_db.record_match(
-                user_id=user_id,
-                earned_coins=earned_coins,
-                earned_xp=earned_xp,
-                outcome=outcome,
-                game_mode=game_mode,
+                user_id=user_id, earned_coins=earned_coins, earned_xp=earned_xp,
+                outcome=outcome, game_mode=game_mode,
             )
-
         data = self.get_player(user_id)
         level = data["level"]
         xp = data["xp"] + max(0, earned_xp)
         coins = max(0, data["coins"] + max(0, earned_coins))
-        wins = data["wins"]
-        win_streak = data["win_streak"]
-        max_win_streak = data["max_win_streak"]
-
+        wins, win_streak, max_win_streak = data["wins"], data["win_streak"], data["max_win_streak"]
         if game_mode == "drunk":
             if outcome == "win":
                 wins += 1
                 win_streak += 1
-                if win_streak > max_win_streak:
-                    max_win_streak = win_streak
+                max_win_streak = max(max_win_streak, win_streak)
             elif outcome == "lose":
                 win_streak = 0
-
         leveled_up = 0
         while xp >= self.xp_needed(level):
             xp -= self.xp_needed(level)
             level += 1
             leveled_up += 1
-
         with self.conn:
             self.conn.execute(
                 """
@@ -567,32 +609,23 @@ class DrunkStorage:
             new_un, just_un = self._sync_bj_unlock_in_tx(
                 self.conn, user_id, coins, data.get("bj_unlocked", 0)
             )
-
         return {
-            "level": level,
-            "xp": xp,
-            "xp_next": self.xp_needed(level),
-            "coins": coins,
-            "wins": wins,
-            "win_streak": win_streak,
-            "max_win_streak": max_win_streak,
-            "leveled_up": leveled_up,
-            "bj_unlocked": new_un,
+            "level": level, "xp": xp, "xp_next": self.xp_needed(level), "coins": coins,
+            "wins": wins, "win_streak": win_streak, "max_win_streak": max_win_streak,
+            "leveled_up": leveled_up, "bj_unlocked": new_un,
             "just_unlocked_bj": just_un or bool(new_un and not data.get("bj_unlocked", 0)),
         }
 
     def consume_drunk_buff_reduction(self, user_id: int) -> int:
         try:
             row = self.conn.execute(
-                "SELECT drunk_buff_reduction FROM players WHERE user_id = ?",
-                (user_id,),
+                "SELECT drunk_buff_reduction FROM players WHERE user_id = ?", (user_id,)
             ).fetchone()
             red = int(row["drunk_buff_reduction"] or 0) if row else 0
             if red > 0:
                 with self.conn:
                     self.conn.execute(
-                        "UPDATE players SET drunk_buff_reduction = 0 WHERE user_id = ?",
-                        (user_id,),
+                        "UPDATE players SET drunk_buff_reduction = 0 WHERE user_id = ?", (user_id,)
                     )
             return red
         except sqlite3.Error:
@@ -602,14 +635,12 @@ class DrunkStorage:
 def make_progress_bar(current: int, maximum: int, width: int = BAR_WIDTH) -> str:
     safe_max = max(1, maximum)
     safe_cur = max(0, min(safe_max, current))
-    ratio = min(safe_cur / safe_max, 1.0)
-    filled = max(0, min(width, int(round(ratio * width))))
+    filled = max(0, min(width, int(round((safe_cur / safe_max) * width))))
     return f"`[{'▓' * filled}{'░' * (width - filled)}]`"
 
 
 def femme_line(category: str) -> str:
-    lines = get_femme_action_lines()
-    pool = lines.get(category) or lines["drink"]
+    pool = get_femme_action_lines().get(category) or get_femme_action_lines()["drink"]
     return random.choice(pool)
 
 
@@ -620,10 +651,6 @@ def calc_player_max_cap(level: int) -> int:
 def calc_bot_max_cap(level: int, player_max: int) -> int:
     desired = max(player_max + 40, 150 + (level - 1) * 40)
     return min(BOT_MAX_CAP, max(player_max + 1, desired))
-
-
-def calc_femme_start_intox(level: int, femme_max: int) -> int:
-    return 0
 
 
 def get_user_avatar_url(user: discord.abc.User) -> str:
@@ -638,23 +665,56 @@ def format_bj_unlock_notice(coins: int) -> str:
 
 
 # ==========================================
-# 5. SẢNH DUAL & GIAO DIỆN VÁN ĐẤU (/drunk)
+# 6. SẢNH DUAL & GIAO DIỆN VÁN ĐẤU DÙNG CHUNG
 # ==========================================
 class DrunkDualLobbyView(discord.ui.View):
-
-    def __init__(
-        self,
-        storage: DrunkStorage,
-        host: discord.User,
-        host_profile: dict,
-    ):
-        super().__init__(timeout=120)
+    def __init__(self, storage: DrunkStorage, host: discord.User, host_profile: dict):
+        super().__init__(timeout=MATCH_IDLE_CANCEL_SECONDS)
         self.storage = storage
         self.host = host
         self.host_profile = host_profile
         self.partner: discord.User | None = None
         self.partner_profile: dict | None = None
+        self.message: discord.Message | None = None
+        self.cancelled: bool = False
         self.refresh_buttons()
+        register_drunk_lobby(self)
+
+    def bind_message(self, message: discord.Message | None) -> None:
+        self.message = message
+        if message is not None:
+            ACTIVE_DRUNK_LOBBIES[("msg", message.id)] = self
+
+    def destroy_lobby(self) -> None:
+        self.cancelled = True
+        self.partner = None
+        self.partner_profile = None
+        self.clear_items()
+        unregister_drunk_lobby(self)
+        self.stop()
+
+    def build_cancelled_lobby_embed(self) -> discord.Embed:
+        embed = discord.Embed(
+            title="🛑 LOBBY ĐÃ BỊ HUỶ",
+            description=(
+                "Lobby bị huỷ vì người chơi không tương tác trong **5 phút**.\n"
+                "Bàn chờ đã được xoá để tránh kẹt người chơi. Gõ `/drunk` để mở lại."
+            ),
+            color=discord.Color.dark_grey(),
+        )
+        embed.set_thumbnail(url=FEMME_GIF_IDLE)
+        return embed
+
+    async def on_timeout(self) -> None:
+        msg = self.message
+        embed = self.build_cancelled_lobby_embed()
+        self.destroy_lobby()
+        if msg is None:
+            return
+        try:
+            await msg.edit(embed=embed, view=None)
+        except discord.HTTPException:
+            pass
 
     def build_lobby_embed(self) -> discord.Embed:
         partner_txt = (
@@ -671,7 +731,7 @@ class DrunkDualLobbyView(discord.ui.View):
                 f"Thua: **+{coin_text(DESTRUCTION_LOSE_CONSOLATION_COINS)}**\n"
                 f"{DIVIDER}\n"
                 f"👑 **Chủ bàn:** {self.host.mention} (**Lv.{self.host_profile['level']}**)\n"
-                f"🤝 **Đồng đội Dual:** {partner_txt}"
+                f"🧑 **Đồng đội Dual:** {partner_txt}"
             ),
             color=discord.Color.red(),
         )
@@ -680,114 +740,81 @@ class DrunkDualLobbyView(discord.ui.View):
 
     def refresh_buttons(self):
         self.clear_items()
-
         btn_join = discord.ui.Button(
-            label="Tham gia Dual",
-            style=discord.ButtonStyle.primary,
-            emoji="👥",
-            disabled=(self.partner is not None),
-            row=0,
+            label="Tham gia Dual", style=discord.ButtonStyle.primary, emoji="🧑",
+            disabled=(self.partner is not None), row=0,
         )
         btn_join.callback = self.on_join_dual
         self.add_item(btn_join)
 
         btn_start = discord.ui.Button(
-            label="Bắt đầu ván",
-            style=discord.ButtonStyle.danger,
-            emoji="⚔️",
-            row=0,
+            label="Bắt đầu ván", style=discord.ButtonStyle.danger, emoji="⚔️", row=0,
         )
         btn_start.callback = self.on_start_match
         self.add_item(btn_start)
 
         btn_solo = discord.ui.Button(
-            label="Chơi Solo",
-            style=discord.ButtonStyle.secondary,
-            emoji="👤",
-            row=1,
+            label="Chơi Solo", style=discord.ButtonStyle.secondary, emoji="🧑", row=1,
         )
         btn_solo.callback = self.on_play_solo
         self.add_item(btn_solo)
 
     async def on_join_dual(self, interaction: discord.Interaction):
+        if self.cancelled:
+            await interaction.response.send_message("Lobby này đã bị huỷ.", ephemeral=True)
+            return
         if interaction.user.id == self.host.id:
-            await interaction.response.send_message(
-                "Bạn đã là chủ bàn rồi! Có thể bấm **Bắt đầu ván** hoặc **Chơi Solo**.",
-                ephemeral=True,
-            )
+            await interaction.response.send_message("Bạn đã là chủ bàn rồi!", ephemeral=True)
             return
         if self.partner is not None:
-            await interaction.response.send_message(
-                "Bàn Dual đã đủ 2 người chơi!",
-                ephemeral=True,
-            )
+            await interaction.response.send_message("Bàn Dual đã đủ 2 người chơi!", ephemeral=True)
             return
-
         self.partner = interaction.user
         self.partner_profile = self.storage.get_player(
-            interaction.user.id,
-            interaction.user.display_name,
-            get_user_avatar_url(interaction.user),
-            username=interaction.user.name,
+            interaction.user.id, interaction.user.display_name,
+            get_user_avatar_url(interaction.user), username=interaction.user.name,
         )
+        register_drunk_lobby(self)
         self.refresh_buttons()
-        await interaction.response.edit_message(
-            embed=self.build_lobby_embed(), view=self
-        )
+        await interaction.response.edit_message(embed=self.build_lobby_embed(), view=self)
 
     async def on_play_solo(self, interaction: discord.Interaction):
-        if interaction.user.id != self.host.id:
-            await interaction.response.send_message(
-                "Chỉ chủ bàn mới có thể chuyển sang **Chơi Solo**!",
-                ephemeral=True,
-            )
+        if self.cancelled:
+            await interaction.response.send_message("Lobby này đã bị huỷ.", ephemeral=True)
             return
-        self.stop()
-        game_view = DrunkGameView(
-            self.storage,
-            self.host,
-            self.host_profile,
-            difficulty="destruction",
-            partner=None,
-            partner_profile=None,
-        )
-        await interaction.response.edit_message(
-            embed=game_view.build_embed(), view=game_view
-        )
+        if interaction.user.id != self.host.id:
+            await interaction.response.send_message("Chỉ chủ bàn mới có thể chuyển sang Solo!", ephemeral=True)
+            return
+        msg = interaction.message or self.message
+        self.destroy_lobby()
+        game_view = DrunkGameView(self.storage, self.host, self.host_profile, difficulty="destruction")
+        await interaction.response.edit_message(embed=game_view.build_embed(), view=game_view)
+        game_view.bind_message(msg or await interaction.original_response())
 
     async def on_start_match(self, interaction: discord.Interaction):
-        if interaction.user.id != self.host.id:
-            await interaction.response.send_message(
-                "Chỉ chủ bàn mới có thể bắt đầu ván!",
-                ephemeral=True,
-            )
+        if self.cancelled:
+            await interaction.response.send_message("Lobby này đã bị huỷ.", ephemeral=True)
             return
-        self.stop()
+        if interaction.user.id != self.host.id:
+            await interaction.response.send_message("Chỉ chủ bàn mới có thể bắt đầu ván!", ephemeral=True)
+            return
+        partner, partner_profile = self.partner, self.partner_profile
+        msg = interaction.message or self.message
+        self.destroy_lobby()
         game_view = DrunkGameView(
-            self.storage,
-            self.host,
-            self.host_profile,
-            difficulty="destruction",
-            partner=self.partner,
-            partner_profile=self.partner_profile,
+            self.storage, self.host, self.host_profile,
+            difficulty="destruction", partner=partner, partner_profile=partner_profile,
         )
-        await interaction.response.edit_message(
-            embed=game_view.build_embed(), view=game_view
-        )
+        await interaction.response.edit_message(embed=game_view.build_embed(), view=game_view)
+        game_view.bind_message(msg or await interaction.original_response())
 
 
 class DrunkGameView(discord.ui.View):
-
     def __init__(
-        self,
-        storage: DrunkStorage,
-        player: discord.User,
-        profile: dict,
-        difficulty: str = "easy",
-        partner: discord.User | None = None,
-        partner_profile: dict | None = None,
+        self, storage: DrunkStorage, player: discord.User, profile: dict,
+        difficulty: str = "easy", partner: discord.User | None = None, partner_profile: dict | None = None,
     ):
-        super().__init__(timeout=300)
+        super().__init__(timeout=MATCH_IDLE_CANCEL_SECONDS)
         self.storage = storage
         self.player = player
         self.profile = profile
@@ -799,6 +826,13 @@ class DrunkGameView(discord.ui.View):
         self.is_destruction = self.difficulty == "destruction"
         level = profile["level"]
 
+        self.message: discord.Message | None = None
+        self.cancelled: bool = False
+        self.finished: bool = False
+        self._idle_cancel_task: asyncio.Task | None = None
+        self._turn_skip_task: asyncio.Task | None = None
+        self.current_actor_id: int = self.player.id
+
         self.p_intox = 0
         self.p_max = calc_player_max_cap(level)
         self.p_coins = 0
@@ -807,19 +841,15 @@ class DrunkGameView(discord.ui.View):
         self.p2_intox = 0
         self.p2_max = (
             calc_player_max_cap(partner_profile["level"])
-            if self.is_dual and partner_profile
-            else PLAYER_MAX_CAP
+            if self.is_dual and partner_profile else PLAYER_MAX_CAP
         )
         self.p2_coins = 0
-        self.p2_lives = (
-            DESTRUCTION_LIVES if (self.is_destruction and self.is_dual) else 1
-        )
+        self.p2_lives = DESTRUCTION_LIVES if (self.is_destruction and self.is_dual) else 1
 
         self.b_max_cap = BOT_MAX_CAP
         self.b_max = BOT_MAX_CAP
         self.b_intox = 0
         self.sync_bot_max()
-        self.b_intox = 0
 
         self.turn = 1
         self.phase = "LOCK"
@@ -834,22 +864,224 @@ class DrunkGameView(discord.ui.View):
         self.pending_reward_cards: list[str] = []
         self.hand: list[str] = []
         mode_tag = "Dual (2 người)" if self.is_dual else "Solo"
-        self.log = (
-            f"Chế độ **{mode_tag}** đã mở! Chọn **Change** hoặc **Lock In**."
-        )
+        self.log = f"Chế độ **{mode_tag}** đã mở! Chọn **Change** hoặc **Lock In**."
 
         self.deal_glasses()
         self.update_components()
+        register_drunk_game(self)
+        self.touch_activity()
+
+    def bind_message(self, message: discord.Message | None) -> None:
+        self.message = message
+        if message is not None:
+            ACTIVE_DRUNK_GAMES[("msg", message.id)] = self
+
+    def _cancel_timers(self) -> None:
+        for task in (self._idle_cancel_task, self._turn_skip_task):
+            if task is not None and not task.done():
+                task.cancel()
+        self._idle_cancel_task = None
+        self._turn_skip_task = None
+
+    def touch_activity(self) -> None:
+        if self.cancelled or self.finished:
+            return
+        self._schedule_idle_cancel_timer()
+        self._schedule_turn_skip_timer()
+
+    def _schedule_idle_cancel_timer(self) -> None:
+        if self._idle_cancel_task is not None and not self._idle_cancel_task.done():
+            self._idle_cancel_task.cancel()
+        self._idle_cancel_task = None
+        if self.cancelled or self.finished:
+            return
+
+        async def _idle_worker():
+            try:
+                await asyncio.sleep(MATCH_IDLE_CANCEL_SECONDS)
+            except asyncio.CancelledError:
+                return
+            if self.cancelled or self.finished:
+                return
+            await self.cancel_match_due_to_inactivity()
+
+        try:
+            self._idle_cancel_task = asyncio.create_task(_idle_worker())
+        except RuntimeError:
+            self._idle_cancel_task = None
+
+    def _schedule_turn_skip_timer(self) -> None:
+        if self._turn_skip_task is not None and not self._turn_skip_task.done():
+            self._turn_skip_task.cancel()
+        self._turn_skip_task = None
+        if self.cancelled or self.finished or not self.is_dual or not self.partner:
+            return
+        expected_actor = self.current_actor_id
+        expected_turn = self.turn
+
+        async def _skip_worker():
+            try:
+                await asyncio.sleep(TURN_SKIP_SECONDS)
+            except asyncio.CancelledError:
+                return
+            if self.cancelled or self.finished:
+                return
+            if self.current_actor_id != expected_actor or self.turn != expected_turn:
+                return
+            skipped_user = self.partner if expected_actor == self.partner.id else self.player
+            self.advance_turn_after_skip()
+            next_user = self.partner if self.current_actor_id == self.partner.id else self.player
+            self.log = (
+                f"⏱️ **{skipped_user.display_name}** không tương tác trong 120s — đã skip lượt! "
+                f"Tới lượt **{next_user.display_name}**."
+            )
+            self.update_components()
+            self._schedule_turn_skip_timer()
+            if self.message is not None:
+                try:
+                    await self.message.edit(embed=self.build_embed(), view=self)
+                except discord.HTTPException:
+                    pass
+
+        try:
+            self._turn_skip_task = asyncio.create_task(_skip_worker())
+        except RuntimeError:
+            self._turn_skip_task = None
+
+    def advance_turn_after_skip(self) -> None:
+        if self.is_dual and self.partner:
+            if self.current_actor_id == self.player.id:
+                self.current_actor_id = self.partner.id
+            else:
+                self.current_actor_id = self.player.id
+                self.turn += 1
+        else:
+            self.turn += 1
+        self.phase = "LOCK"
+        self.reroll_used = False
+        self.drew_this_turn = False
+        self.show_drink_gif = False
+        self.deal_glasses()
+
+    async def cancel_match_due_to_inactivity(self) -> None:
+        if self.cancelled or self.finished:
+            return
+        msg = self.message
+        embed = self.build_cancelled_embed()
+        self.destroy_match()
+        if msg is None:
+            return
+        try:
+            await msg.edit(embed=embed, view=None)
+        except discord.HTTPException:
+            pass
+
+    def clear_match_history(self) -> None:
+        self.log = ""
+        self.glasses.clear()
+        self.peeked_glasses.clear()
+        self.glass_mods.clear()
+        self.pending_glass_card = None
+        self.pending_reward_cards.clear()
+        self.hand.clear()
+        self.p_coins = 0
+        self.p2_coins = 0
+        self.p_intox = 0
+        self.p2_intox = 0
+        self.b_intox = 0
+
+    def destroy_match(self) -> None:
+        self._cancel_timers()
+        self.cancelled = True
+        self.finished = True
+        self.clear_match_history()
+        self.clear_items()
+        unregister_drunk_game(self)
+        self.stop()
+
+    def mark_finished(self) -> None:
+        self._cancel_timers()
+        self.finished = True
+        self.clear_items()
+        unregister_drunk_game(self)
+        self.stop()
+
+    def build_cancelled_embed(self) -> discord.Embed:
+        mode_tag = "🧑 Dual" if self.is_dual else "🧑 Solo"
+        players_line = (
+            f"🧑 {self.player.mention} & 🧑 {self.partner.mention}"
+            if self.is_dual and self.partner
+            else f"🧑 {self.player.mention}"
+        )
+        reason = (
+            "Cả hai người chơi không tương tác trong **300s (5 phút)**"
+            if self.is_dual
+            else "Người chơi không tương tác trong **300s (5 phút)**"
+        )
+        embed = discord.Embed(
+            title=f"🛑 ĐÃ HUỶ TRẬN ĐẤU  •  {self.diff_cfg['label']} ({mode_tag})",
+            description=(
+                f"{reason}, trận đấu đã kết thúc và xoá lịch sử.\n"
+                f"Dừng ở **Lượt {self.turn}**  •  {players_line}\n"
+                f"{DIVIDER}\n"
+                "Trạng thái bàn đã được ngưng hẳn để tránh kẹt. Gõ `/drunk` để bắt đầu lại."
+            ),
+            color=discord.Color.dark_grey(),
+        )
+        embed.set_thumbnail(url=FEMME_GIF_IDLE)
+        embed.set_footer(text="Pandemonium Bar • Hết thời gian chờ 300s")
+        return embed
+
+    async def on_timeout(self) -> None:
+        await self.cancel_match_due_to_inactivity()
+
+    def get_card_catalog(self) -> dict[str, tuple]:
+        return get_card_specs_for_difficulty(self.difficulty)
+
+    def get_card_info_any(self, card_key: str) -> dict:
+        return get_card_info(card_key, difficulty=self.difficulty)
+
+    def actor_is_p2(self, user_id: int) -> bool:
+        return bool(self.is_dual and self.partner and user_id == self.partner.id)
+
+    def get_hand_for(self, user_id: int | None = None) -> list[str]:
+        return self.hand
+
+    def get_pending_rewards_for(self, user_id: int | None = None) -> list[str]:
+        return self.pending_reward_cards
+
+    def get_intox_for(self, user_id: int | None = None) -> int:
+        if user_id is not None and self.actor_is_p2(user_id):
+            return self.p2_intox
+        return self.p_intox
+
+    def add_coins_for(self, user_id: int | None, amount: int) -> None:
+        if user_id is not None and self.actor_is_p2(user_id):
+            self.p2_coins += amount
+        else:
+            self.p_coins += amount
+
+    def pick_reward_card_key(self) -> str:
+        catalog = self.get_card_catalog()
+        if self.is_destruction:
+            keys = list(catalog.keys())
+            weights = [
+                DESTRUCTION_REVIVE_WEIGHT if k == "d_revive_ally" else DESTRUCTION_NORMAL_CARD_WEIGHT
+                for k in keys
+            ]
+            return random.choices(keys, weights=weights, k=1)[0]
+        return random.choice(list(catalog.keys()))
 
     def current_draw_cost(self) -> int:
         return DRAW_CARD_BASE_COST + self.draws_made * DRAW_CARD_STEP_COST
 
     def get_drink_pool(self) -> list[dict]:
-        if self.profile["level"] < 5:
-            starter_pool = [d for d in DRINKS if d["abv"] <= 25]
+        pool = get_drink_pool_for_difficulty(self.difficulty)
+        if self.profile["level"] < 5 and not self.is_destruction:
+            starter_pool = [d for d in pool if d["abv"] <= 25]
             if len(starter_pool) >= 3:
                 return starter_pool
-        return DRINKS
+        return pool
 
     def sync_bot_max(self):
         override = self.diff_cfg.get("femme_cap_override")
@@ -870,138 +1102,15 @@ class DrunkGameView(discord.ui.View):
     def add_b_intox(self, delta: int):
         self.b_intox = min(self.b_max_cap, max(0, self.b_intox + delta))
 
-    def format_lives(
-        self, lives: int, max_lives: int = DESTRUCTION_LIVES
-    ) -> str:
+    def format_lives(self, lives: int, max_lives: int = DESTRUCTION_LIVES) -> str:
         safe_l = max(0, min(max_lives, lives))
-        return (
-            "❤️" * safe_l
-            + "🖤" * (max_lives - safe_l)
-            + f" (`{safe_l}/{max_lives}`)"
-        )
+        return "❤️" * safe_l + "🖤" * (max_lives - safe_l) + f" (`{safe_l}/{max_lives}`)"
 
     def consume_life_if_needed(self) -> list[str]:
-        if not self.is_destruction:
-            return []
-        notes: list[str] = []
-        if self.p_intox >= self.p_max and self.p_lives > 0:
-            self.p_lives -= 1
-            self.p_intox = 0
-            notes.append(
-                f"💥 **{self.player.display_name}** chạm ngưỡng say và mất **1 mạng**! "
-                f"Còn {self.format_lives(self.p_lives)} — độ say reset về `0`."
-            )
-        if (
-            self.is_dual
-            and self.partner
-            and self.p2_intox >= self.p2_max
-            and self.p2_lives > 0
-        ):
-            self.p2_lives -= 1
-            self.p2_intox = 0
-            notes.append(
-                f"💥 **{self.partner.display_name}** chạm ngưỡng say và mất **1 mạng**! "
-                f"Còn {self.format_lives(self.p2_lives)} — độ say reset về `0`."
-            )
-        return notes
+        return []
 
     def apply_femme_lethal_card(self) -> str | None:
-        if not self.diff_cfg["femme_uses_cards"]:
-            return None
-        if random.random() > 0.65:
-            return None
-
-        candidates = list(FEMME_LETHAL_CARDS)
-        if self.b_intox <= self.p_intox + 10:
-            for risky in ("mirror_reflux", "equalizer"):
-                if risky in candidates:
-                    candidates.remove(risky)
-        if self.b_intox < 20:
-            for heal_c in ("cool_off", "nightcap_calm", "sober_sip"):
-                if heal_c in candidates:
-                    candidates.remove(heal_c)
-        if not candidates:
-            candidates = ["double_force", "midnight_pour"]
-
-        ckey = random.choice(candidates)
-        cname = get_card_info(ckey)["name"]
-
-        if ckey == "cool_off":
-            before = self.b_intox
-            self.add_b_intox(-22)
-            diff_amt = before - self.b_intox
-            return f"🃏 Femme dùng **{cname}**: tự giảm **{diff_amt}** độ say."
-        if ckey == "soul_transfer":
-            if self.b_intox >= 15:
-                amt = max(10, int(self.b_intox * 0.25))
-                self.add_b_intox(-amt)
-                self.add_p_intox(amt, "p1")
-                if self.is_dual:
-                    self.add_p_intox(amt // 2, "p2")
-                return (
-                    f"🃏 Femme dùng **{cname}**: chuyển **{amt}** say của Femme "
-                    "sang người chơi!"
-                )
-            dmg = 16
-            self.add_p_intox(dmg, "p1")
-            if self.is_dual:
-                self.add_p_intox(dmg, "p2")
-            return f"🃏 Femme dùng **{cname}**: ép **+{dmg} ABV**!"
-        if ckey == "double_force":
-            dmg = 18
-            self.add_p_intox(dmg, "p1")
-            if self.is_dual:
-                self.add_p_intox(dmg, "p2")
-            return f"🃏 Femme dùng **{cname}**: ép thêm **+{dmg} ABV**!"
-        if ckey == "sober_sip":
-            before = self.b_intox
-            self.add_b_intox(-15)
-            diff_amt = before - self.b_intox
-            return (
-                f"🃏 Femme dùng **{cname}**: giảm **{diff_amt}** độ say cho Femme."
-            )
-        if ckey == "midnight_pour":
-            dmg = 20
-            self.add_p_intox(dmg, "p1")
-            if self.is_dual:
-                self.add_p_intox(dmg, "p2")
-            return f"🃏 Femme dùng **{cname}**: ép **+{dmg} ABV**!"
-        if ckey == "mirror_reflux":
-            old_p, old_b = self.p_intox, self.b_intox
-            self.p_intox = min(PLAYER_MAX_CAP, old_b)
-            self.b_intox = min(self.b_max_cap, old_p)
-            return (
-                f"🃏 Femme dùng **{cname}**: đảo độ say "
-                f"(`{self.p_intox}` ↔ `{self.b_intox}`)!"
-            )
-        if ckey == "equalizer":
-            avg = (self.p_intox + self.b_intox) // 2
-            self.p_intox = min(PLAYER_MAX_CAP, max(self.p_intox, avg))
-            self.b_intox = min(self.b_max_cap, min(self.b_intox, avg))
-            return (
-                f"🃏 Femme dùng **{cname}**: đưa độ say về quanh mức **{avg}**."
-            )
-        if ckey == "viper_sting":
-            dmg = 15
-            self.add_p_intox(dmg, "p1")
-            if self.is_dual:
-                self.add_p_intox(dmg, "p2")
-            return f"🃏 Femme dùng **{cname}**: cắn **+{dmg} ABV**!"
-        if ckey == "nightcap_calm":
-            before_b = self.b_intox
-            self.add_b_intox(-18)
-            self.add_p_intox(6, "p1")
-            if self.is_dual:
-                self.add_p_intox(6, "p2")
-            return (
-                f"🃏 Femme dùng **{cname}**: Femme giảm **{before_b - self.b_intox}** say, "
-                "người chơi **+6 ABV**!"
-            )
-        dmg = 20
-        self.add_p_intox(dmg, "p1")
-        if self.is_dual:
-            self.add_p_intox(dmg, "p2")
-        return f"🃏 Femme dùng **{cname}**: ép **+{dmg} ABV**!"
+        return None
 
     def add_p_max(self, delta: int):
         self.p_max = min(PLAYER_MAX_CAP, max(40, self.p_max + delta))
@@ -1013,52 +1122,44 @@ class DrunkGameView(discord.ui.View):
         self.glass_mods.clear()
         self.pending_glass_card = None
 
-    def collect_reward_cards(self) -> str:
-        count = random.randint(1, 2)
-        reward_keys = [random.choice(list(CARD_SPECS.keys())) for _ in range(count)]
+    def collect_reward_cards(self, actor_id: int | None = None) -> str:
+        count = 2 if random.random() < 0.20 else 1
+        reward_keys = [self.pick_reward_card_key() for _ in range(count)]
+        hand = self.get_hand_for(actor_id)
+        pending = self.get_pending_rewards_for(actor_id)
         added_names = []
         for k in reward_keys:
-            if len(self.hand) < MAX_HAND_SIZE:
-                self.hand.append(k)
-                added_names.append(get_card_info(k)["name"])
+            if len(hand) < MAX_HAND_SIZE:
+                hand.append(k)
+                added_names.append(self.get_card_info_any(k)["name"])
             else:
-                self.pending_reward_cards.append(k)
+                pending.append(k)
         parts = []
         if added_names:
             parts.append(f"+{', '.join(added_names)}")
-        if self.pending_reward_cards:
-            parts.append(f"chờ chọn/bỏ {len(self.pending_reward_cards)} thẻ")
+        if pending:
+            parts.append(f"chờ chọn/bỏ {len(pending)} thẻ")
         return " | ".join(parts)
 
     def effective_drink_coins(self, g: dict, mod_coins: int = 0) -> int:
-        raw = g["coins"] + mod_coins
-        return min(self.diff_cfg["max_drink_coins"], max(0, raw))
+        return min(self.diff_cfg["max_drink_coins"], max(0, g["coins"] + mod_coins))
 
     def format_glass_line(self, idx: int, revealed: bool) -> str:
         g = self.glasses[idx]
         mod_abv, mod_coins = self.glass_mods.get(idx, (0, 0))
         eff_coins = self.effective_drink_coins(g, mod_coins)
-        glass_emoji = "🥂"
-        mod_tag = (
-            f"\n  ↳ 🔥 *Buff:* `+{mod_abv} ABV` • **+{coin_text(mod_coins)}**"
-            if (mod_abv or mod_coins)
-            else ""
-        )
+        mod_tag = f"\n↳ 🔥 *Buff:* `+{mod_abv} ABV` • **+{coin_text(mod_coins)}**" if (mod_abv or mod_coins) else ""
         if revealed or idx in self.peeked_glasses:
             eye = "👁️ " if (not revealed and idx in self.peeked_glasses) else ""
-            return (
-                f"• {glass_emoji} **{idx + 1}** — {eye}{g['emoji']} **{g['name']}**\n"
-                f"  `+{g['abv'] + mod_abv} ABV`  •  **+{coin_text(eff_coins)}**"
-                f"{mod_tag}"
-            )
-        return f"• {glass_emoji} **{idx + 1}** — ❓ *Đang ẩn*{mod_tag}"
+            return f"• {WINE_GLASS_EMOJI} **{idx + 1}** — {eye}{g['emoji']} **{g['name']}**\n`+{g['abv'] + mod_abv} ABV` • **+{coin_text(eff_coins)}**{mod_tag}"
+        return f"• {WINE_GLASS_EMOJI} **{idx + 1}** — ❓ *Đang ẩn*{mod_tag}"
 
     def render_bar(self, current: int, maximum: int, cap: int) -> str:
         safe_max = max(1, min(cap, maximum))
         safe_cur = min(cap, max(0, current))
         pct = min(100, int((safe_cur / safe_max) * 100))
-        bar = make_progress_bar(safe_cur, safe_max)
-        return f"{bar}\n**`{safe_cur}` / `{safe_max}`** (`{pct}%`)"
+        max_label = f"{safe_max // 1000}k" if safe_max >= 10000 else str(safe_max)
+        return f"{make_progress_bar(safe_cur, safe_max, width=BAR_WIDTH)}\n`{safe_cur}/{max_label}` ({pct}%)"
 
     def current_gif_url(self) -> str:
         if self.show_drink_gif:
@@ -1069,98 +1170,82 @@ class DrunkGameView(discord.ui.View):
 
     def build_embed(self) -> discord.Embed:
         coin_icon = get_coin_emoji()
+        pending = self.get_pending_rewards_for(self.current_actor_id if self.is_dual else self.player.id)
+        hand = self.get_hand_for(self.current_actor_id if self.is_dual else self.player.id)
         color = (
-            discord.Color.orange()
-            if self.pending_reward_cards
-            else (
-                discord.Color.gold()
-                if self.phase == "LOCK"
-                else discord.Color.purple()
-            )
+            discord.Color.orange() if pending
+            else (discord.Color.gold() if self.phase == "LOCK" else discord.Color.purple())
         )
-        short_log = self.log if len(self.log) <= 650 else self.log[:647] + "..."
+        short_log = self.log if len(self.log) <= 500 else self.log[:497] + "..."
         phase_label = "🔒 Chốt bàn" if self.phase == "LOCK" else "🍷 Chọn ly"
-        mode_tag = "👥 Dual" if self.is_dual else "👤 Solo"
+        mode_tag = "🧑 Dual" if self.is_dual else "🧑 Solo"
         coins_line = (
-            f"{coin_icon} **P1/P2:** `{self.p_coins}` / `{self.p2_coins}`"
+            f"{coin_icon} **P1/P2:** `{self.p_coins}`/`{self.p2_coins}`"
             if self.is_dual
-            else f"{coin_icon} **ván:** `{self.p_coins}`  •  💳 **Ví:** `{self.profile['coins']}`"
+            else f"{coin_icon} **Ván:** `{self.p_coins}` • 💳 `{self.profile['coins']}`"
         )
         embed = discord.Embed(
-            title=f"🍷 DRUNKEN GODDESS REFLUX  •  {self.diff_cfg['label']} ({mode_tag})",
+            title=f"🍷 DRUNKEN GODDESS REFLUX • {self.diff_cfg['label']} ({mode_tag})",
             description=(
-                f"**Lượt {self.turn}**  •  **Giai đoạn:** {phase_label}\n"
-                f"{coins_line}  •  "
-                f"🃏 **Bài:** `{len(self.hand)}/{MAX_HAND_SIZE}`\n"
-                f"{DIVIDER}\n"
-                f"💬 {short_log}"
+                f"**Lượt {self.turn}** • {phase_label}\n"
+                f"{coins_line} • 🃏 `{len(hand)}/{MAX_HAND_SIZE}`\n"
+                f"{DIVIDER}\n💬 {short_log}"
             ),
             color=color,
         )
-
         p1_val = self.render_bar(self.p_intox, self.p_max, PLAYER_MAX_CAP)
         if self.is_destruction:
-            p1_val = f"Mạng: {self.format_lives(self.p_lives)}\n{p1_val}"
-        embed.add_field(
-            name=f"🧑 {self.player.display_name}  •  Lv.{self.profile['level']}",
-            value=p1_val,
-            inline=True,
-        )
+            p1_val = f"❤️ `{self.p_lives}/{DESTRUCTION_LIVES}`\n{p1_val}"
+        embed.add_field(name=f"🧑 {self.player.display_name} • Lv.{self.profile['level']}", value=p1_val, inline=True)
         if self.is_dual and self.partner and self.partner_profile:
             p2_val = self.render_bar(self.p2_intox, self.p2_max, PLAYER_MAX_CAP)
             if self.is_destruction:
-                p2_val = f"Mạng: {self.format_lives(self.p2_lives)}\n{p2_val}"
-            embed.add_field(
-                name=f"🤝 {self.partner.display_name}  •  Lv.{self.partner_profile['level']}",
-                value=p2_val,
-                inline=True,
-            )
-        embed.add_field(
-            name="😈 Femme  •  Quầy Rượu",
-            value=self.render_bar(self.b_intox, self.b_max, self.b_max_cap),
-            inline=True,
-        )
+                p2_val = f"❤️ `{self.p2_lives}/{DESTRUCTION_LIVES}`\n{p2_val}"
+            embed.add_field(name=f"🧑 {self.partner.display_name} • Lv.{self.partner_profile['level']}", value=p2_val, inline=True)
+        embed.add_field(name="😈 Femme", value=self.render_bar(self.b_intox, self.b_max, self.b_max_cap), inline=True)
 
-        if self.pending_reward_cards:
-            next_card = get_card_info(self.pending_reward_cards[0])
+        if pending:
+            next_card = self.get_card_info_any(pending[0])
             embed.add_field(
-                name="♻️ Tay Bài Đầy (6/6) — Đổi Hoặc Bỏ Thẻ",
-                value=(
-                    f"Thẻ tặng: **{next_card['name']}**\n"
-                    f"*{next_card['desc']}*\n"
-                    f"Còn chờ xử lý: **`{len(self.pending_reward_cards)}`** thẻ"
-                ),
+                name="♻️ Tay Bài Đầy (6/6)",
+                value=f"Thẻ tặng: **{next_card['name']}**\n*{next_card['desc']}*\nCòn: **`{len(pending)}`** thẻ",
                 inline=False,
             )
 
-        glass_lines = [
-            self.format_glass_line(i, revealed=(self.phase == "LOCK"))
-            for i in range(3)
-        ]
-        glass_title = (
-            "🍸 Bàn Rượu (Đang Mở)"
-            if self.phase == "LOCK"
-            else "❓ Bàn Rượu (Đã Xáo Trộn)"
-        )
+        if self.phase == "LOCK":
+            glass_lines = [self.format_glass_line(i, revealed=True) for i in range(3)]
+        else:
+            hidden_parts = []
+            extra_lines = []
+            for i in range(3):
+                mod_abv, mod_coins = self.glass_mods.get(i, (0, 0))
+                if i in self.peeked_glasses:
+                    g = self.glasses[i]
+                    eff_c = self.effective_drink_coins(g, mod_coins)
+                    hidden_parts.append(f"{WINE_GLASS_EMOJI}**{i + 1}** 👁️`{g['abv'] + mod_abv}`")
+                    extra_lines.append(
+                        f"• {WINE_GLASS_EMOJI}**{i + 1}** 👁️ {g['emoji']} **{g['name']}** (`+{g['abv'] + mod_abv} ABV`, **+{coin_text(eff_c)}**)"
+                    )
+                else:
+                    hidden_parts.append(f"{WINE_GLASS_EMOJI}**{i + 1}** ❓")
+                if mod_abv or mod_coins:
+                    extra_lines.append(
+                        f"↳ 🔥 Ly {i + 1}: `+{mod_abv} ABV` • **+{coin_text(mod_coins)}**"
+                    )
+            glass_lines = [" • ".join(hidden_parts)] + extra_lines
+
         embed.add_field(
-            name=glass_title,
-            value="\n\n".join(glass_lines),
+            name=f"{WINE_GLASS_EMOJI} Bàn Rượu (Mở)" if self.phase == "LOCK" else f"{WINE_GLASS_EMOJI} Bàn Rượu (Xáo)",
+            value="\n".join(glass_lines),
             inline=False,
         )
 
-        if self.hand:
-            hand_lines = []
-            for c in self.hand[:MAX_HAND_SIZE]:
-                cinfo = get_card_info(c)
-                hand_lines.append(
-                    f"• **{cinfo['name']}** *(Say ≥ `{cinfo['min_intox']}`)*\n"
-                    f"  {cinfo['desc']}"
-                )
-            embed.add_field(
-                name=f"🃏 Bài Trên Tay ({len(self.hand)}/{MAX_HAND_SIZE})",
-                value="\n".join(hand_lines),
-                inline=False,
-            )
+        if hand:
+            hand_lines = [
+                f"• **{self.get_card_info_any(c)['name']}** *(≥`{self.get_card_info_any(c)['min_intox']}`)* — {self.get_card_info_any(c)['desc']}"
+                for c in hand[:MAX_HAND_SIZE]
+            ]
+            embed.add_field(name=f"🃏 Bài Trên Tay ({len(hand)}/{MAX_HAND_SIZE})", value="\n".join(hand_lines), inline=False)
 
         embed.set_image(url=self.current_gif_url())
         embed.set_footer(text=f"{self.diff_cfg['desc']}")
@@ -1168,23 +1253,22 @@ class DrunkGameView(discord.ui.View):
 
     def add_draw_button(self):
         cost = self.current_draw_cost()
+        hand = self.get_hand_for(self.current_actor_id if self.is_dual else self.player.id)
+        pending = self.get_pending_rewards_for(self.current_actor_id if self.is_dual else self.player.id)
         btn_draw = discord.ui.Button(
             label=f"Rút ({cost} xu)" if not self.drew_this_turn else "Đã rút",
             style=discord.ButtonStyle.blurple,
             emoji=get_coin_button_emoji(),
-            disabled=(
-                self.drew_this_turn
-                or len(self.hand) >= MAX_HAND_SIZE
-                or bool(self.pending_reward_cards)
-            ),
+            disabled=(self.drew_this_turn or len(hand) >= MAX_HAND_SIZE or bool(pending)),
             row=1,
         )
         btn_draw.callback = self.on_draw_card
         self.add_item(btn_draw)
 
     def advance_after_reward_resolved(self):
-        if self.pending_reward_cards:
-            self.log += f" (Còn `{len(self.pending_reward_cards)}` thẻ thưởng.)"
+        pending = self.get_pending_rewards_for(self.current_actor_id if self.is_dual else self.player.id)
+        if pending:
+            self.log += f" (Còn `{len(pending)}` thẻ thưởng.)"
         else:
             self.turn += 1
             self.phase = "LOCK"
@@ -1194,109 +1278,70 @@ class DrunkGameView(discord.ui.View):
             self.deal_glasses()
 
     def update_components(self):
+        actor_id = self.current_actor_id if self.is_dual else self.player.id
+        hand = self.get_hand_for(actor_id)
+        pending = self.get_pending_rewards_for(actor_id)
         self.clear_items()
-
-        if self.pending_reward_cards:
+        if pending:
             options = [
                 discord.SelectOption(
-                    label=f"Xóa: {get_card_info(card_key)['name']}"[:100],
+                    label=f"Xóa: {self.get_card_info_any(card_key)['name']}"[:100],
                     value=str(idx),
-                    description=sanitize_select_desc(get_card_info(card_key)["desc"]),
+                    description=sanitize_select_desc(self.get_card_info_any(card_key)["desc"]),
                 )
-                for idx, card_key in enumerate(self.hand)
+                for idx, card_key in enumerate(hand)
             ]
-            select_discard = discord.ui.Select(
-                placeholder="♻️ Chọn 1 thẻ trên tay để xóa & nhận thẻ mới...",
-                options=options,
-                row=0,
-            )
+            select_discard = discord.ui.Select(placeholder="♻️ Chọn 1 thẻ trên tay để xóa & nhận thẻ mới...", options=options, row=0)
             select_discard.callback = self.on_discard_for_reward
             self.add_item(select_discard)
 
-            btn_skip = discord.ui.Button(
-                label="Bỏ qua thẻ tặng",
-                style=discord.ButtonStyle.secondary,
-                emoji="⏭️",
-                row=1,
-            )
+            btn_skip = discord.ui.Button(label="Bỏ qua hết thẻ tặng", style=discord.ButtonStyle.secondary, emoji="⏭️", row=1)
             btn_skip.callback = self.on_skip_reward_card
             self.add_item(btn_skip)
             return
 
         if self.phase == "LOCK":
-            btn_lock = discord.ui.Button(
-                label="Lock In",
-                style=discord.ButtonStyle.success,
-                emoji="🔒",
-                row=0,
-            )
+            btn_lock = discord.ui.Button(label="Lock In", style=discord.ButtonStyle.success, emoji="🔒", row=0)
             btn_lock.callback = self.on_lock
             self.add_item(btn_lock)
 
-            btn_change = discord.ui.Button(
-                label="Change",
-                style=discord.ButtonStyle.secondary,
-                emoji="🔄",
-                disabled=self.reroll_used,
-                row=0,
-            )
+            btn_change = discord.ui.Button(label="Change", style=discord.ButtonStyle.secondary, emoji="🔄", disabled=self.reroll_used, row=0)
             btn_change.callback = self.on_change
             self.add_item(btn_change)
-
             self.add_draw_button()
             return
 
         if self.pending_glass_card is not None:
             _, card_key = self.pending_glass_card
-            tag = "Soi" if card_key == "check" else "Tăng"
-            emoji = "🔍" if card_key == "check" else "🔥"
+            tag, emoji = ("Soi", "🔍") if card_key == "check" else ("Tăng", "🔥")
             for i in range(3):
-                btn_target = discord.ui.Button(
-                    label=f"{tag} Ly {i+1}",
-                    style=discord.ButtonStyle.success,
-                    emoji=emoji,
-                    custom_id=f"target_{i}",
-                    row=0,
-                )
+                btn_target = discord.ui.Button(label=f"{tag} Ly {i+1}", style=discord.ButtonStyle.success, emoji=emoji, custom_id=f"target_{i}", row=0)
                 btn_target.callback = self.make_target_glass_callback(i)
                 self.add_item(btn_target)
-
-            btn_cancel = discord.ui.Button(
-                label="Hủy",
-                style=discord.ButtonStyle.secondary,
-                row=1,
-            )
+            btn_cancel = discord.ui.Button(label="Hủy", style=discord.ButtonStyle.secondary, row=1)
             btn_cancel.callback = self.on_cancel_target
             self.add_item(btn_cancel)
             return
 
-        if self.hand:
+        if hand:
             options = [
                 discord.SelectOption(
-                    label=(
-                        f"{get_card_info(card_key)['name']}"
-                        f" (Say ≥{get_card_info(card_key)['min_intox']})"
-                    )[:100],
+                    label=f"{self.get_card_info_any(card_key)['name']} (Say ≥{self.get_card_info_any(card_key)['min_intox']})"[:100],
                     value=f"{idx}:{card_key}",
-                    description=sanitize_select_desc(get_card_info(card_key)["desc"]),
+                    description=sanitize_select_desc(self.get_card_info_any(card_key)["desc"]),
                 )
-                for idx, card_key in enumerate(self.hand)
+                for idx, card_key in enumerate(hand)
             ]
-            select = discord.ui.Select(
-                placeholder="🃏 Chọn thẻ bài...",
-                options=options,
-                row=0,
-            )
+            select = discord.ui.Select(placeholder="🃏 Chọn thẻ bài...", options=options, row=0)
             select.callback = self.on_use_card
             self.add_item(select)
 
         self.add_draw_button()
-
         for i in range(3):
             btn_glass = discord.ui.Button(
                 label=f"Ly {i+1}",
                 style=discord.ButtonStyle.primary,
-                emoji="🥂",
+                emoji=WINE_GLASS_PARTIAL_EMOJI,
                 custom_id=f"pick_{i}",
                 row=2,
             )
@@ -1304,135 +1349,100 @@ class DrunkGameView(discord.ui.View):
             self.add_item(btn_glass)
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if self.cancelled or self.finished:
+            await interaction.response.send_message(
+                "Trận đấu này đã bị huỷ hoặc đã kết thúc.", ephemeral=True
+            )
+            return False
         allowed_ids = {self.player.id}
         if self.is_dual and self.partner:
             allowed_ids.add(self.partner.id)
         if interaction.user.id not in allowed_ids:
+            await interaction.response.send_message("Đây không phải bàn rượu của bạn!", ephemeral=True)
+            return False
+        if self.is_dual and self.partner and interaction.user.id != self.current_actor_id:
+            actor = self.partner if self.current_actor_id == self.partner.id else self.player
             await interaction.response.send_message(
-                "Đây không phải bàn rượu của bạn!", ephemeral=True
+                f"Chưa tới lượt của bạn! Hiện đang là lượt của **{actor.display_name}**.", ephemeral=True
             )
             return False
+        self.touch_activity()
         return True
 
     async def on_discard_for_reward(self, interaction: discord.Interaction):
+        hand = self.get_hand_for(interaction.user.id)
+        pending = self.get_pending_rewards_for(interaction.user.id)
         values = (interaction.data or {}).get("values") or []
-        if not values or not self.pending_reward_cards:
-            await interaction.response.defer()
-            return
-
-        discard_idx = int(values[0])
-        if 0 <= discard_idx < len(self.hand):
-            removed_key = self.hand.pop(discard_idx)
-            incoming_key = self.pending_reward_cards.pop(0)
-            self.hand.append(incoming_key)
-            self.log = (
-                f"♻️ Đã xóa **{get_card_info(removed_key)['name']}**, thêm"
-                f" **{get_card_info(incoming_key)['name']}**."
-            )
-
+        if values and pending:
+            discard_idx = int(values[0])
+            if 0 <= discard_idx < len(hand):
+                removed_key = hand.pop(discard_idx)
+                incoming_key = pending.pop(0)
+                hand.append(incoming_key)
+                self.log = f"♻️ Đã xóa **{self.get_card_info_any(removed_key)['name']}**, thêm **{self.get_card_info_any(incoming_key)['name']}**."
+        pending.clear()
         self.show_drink_gif = False
         self.advance_after_reward_resolved()
         self.update_components()
-        await interaction.response.edit_message(
-            embed=self.build_embed(), view=self
-        )
+        await interaction.response.edit_message(embed=self.build_embed(), view=self)
 
     async def on_skip_reward_card(self, interaction: discord.Interaction):
-        if not self.pending_reward_cards:
-            await interaction.response.defer()
-            return
-
-        skipped_key = self.pending_reward_cards.pop(0)
-        self.log = f"⏭️ Đã bỏ qua thẻ tặng **{get_card_info(skipped_key)['name']}**."
-
+        pending = self.get_pending_rewards_for(interaction.user.id)
+        skipped_count = len(pending)
+        pending.clear()
+        self.log = f"⏭️ Đã bỏ qua toàn bộ **{skipped_count}** thẻ tặng lượt này."
         self.show_drink_gif = False
         self.advance_after_reward_resolved()
         self.update_components()
-        await interaction.response.edit_message(
-            embed=self.build_embed(), view=self
-        )
+        await interaction.response.edit_message(embed=self.build_embed(), view=self)
 
-    def pay_draw_cost(
-        self, cost: int, actor_id: int | None = None
-    ) -> tuple[bool, str]:
+    def pay_draw_cost(self, cost: int, actor_id: int | None = None) -> tuple[bool, str]:
         uid = actor_id or self.player.id
-        is_p2 = bool(self.is_dual and self.partner and uid == self.partner.id)
-        prof = (
-            self.partner_profile
-            if is_p2 and self.partner_profile
-            else self.profile
-        )
+        is_p2 = self.actor_is_p2(uid)
+        prof = self.partner_profile if is_p2 and self.partner_profile else self.profile
         match_coins = self.p2_coins if is_p2 else self.p_coins
-
         total_available = prof["coins"] + match_coins
         if total_available < cost:
-            return (
-                False,
-                f"Cần **{coin_text(cost)}**, bạn đang có **{coin_text(total_available)}**.",
-            )
-
+            return False, f"Cần **{coin_text(cost)}**, bạn đang có **{coin_text(total_available)}**."
         from_wallet = min(prof["coins"], cost)
         from_match = cost - from_wallet
-
         if from_wallet > 0:
             ok, rem_wallet = self.storage.spend_coins(uid, from_wallet)
             if not ok:
                 return False, f"Không thể trừ {get_coin_emoji()}."
             prof["coins"] = rem_wallet
-
         if from_match > 0:
             if is_p2:
                 self.p2_coins -= from_match
             else:
                 self.p_coins -= from_match
-
         return True, f"-**{coin_text(cost)}**"
 
     async def on_cancel_target(self, interaction: discord.Interaction):
         self.pending_glass_card = None
         self.log = "Đã hủy chọn ly."
         self.update_components()
-        await interaction.response.edit_message(
-            embed=self.build_embed(), view=self
-        )
+        await interaction.response.edit_message(embed=self.build_embed(), view=self)
 
     async def on_draw_card(self, interaction: discord.Interaction):
-        if len(self.hand) >= MAX_HAND_SIZE:
-            await interaction.response.send_message(
-                f"❌ Tối đa **{MAX_HAND_SIZE} thẻ** trên tay!",
-                ephemeral=True,
-            )
+        hand = self.get_hand_for(interaction.user.id)
+        pending = self.get_pending_rewards_for(interaction.user.id)
+        if len(hand) >= MAX_HAND_SIZE or self.drew_this_turn or pending:
+            await interaction.response.send_message("❌ Không thể rút thêm thẻ lượt này!", ephemeral=True)
             return
-
-        if self.drew_this_turn:
-            await interaction.response.send_message(
-                "❌ Lượt này đã rút thẻ rồi!",
-                ephemeral=True,
-            )
-            return
-
         cost = self.current_draw_cost()
         ok, info_msg = self.pay_draw_cost(cost, actor_id=interaction.user.id)
         if not ok:
-            await interaction.response.send_message(
-                f"❌ {info_msg}",
-                ephemeral=True,
-            )
+            await interaction.response.send_message(f"❌ {info_msg}", ephemeral=True)
             return
-
         self.show_drink_gif = False
         self.draws_made += 1
-        new_card = random.choice(list(CARD_SPECS.keys()))
-        self.hand.append(new_card)
+        new_card = self.pick_reward_card_key()
+        hand.append(new_card)
         self.drew_this_turn = True
-        self.log = (
-            f"🃏 {interaction.user.display_name} rút **{get_card_info(new_card)['name']}** "
-            f"({info_msg})."
-        )
+        self.log = f"🃏 {interaction.user.display_name} rút **{self.get_card_info_any(new_card)['name']}** ({info_msg})."
         self.update_components()
-        await interaction.response.edit_message(
-            embed=self.build_embed(), view=self
-        )
+        await interaction.response.edit_message(embed=self.build_embed(), view=self)
 
     async def on_change(self, interaction: discord.Interaction):
         self.show_drink_gif = False
@@ -1440,9 +1450,7 @@ class DrunkGameView(discord.ui.View):
         self.deal_glasses()
         self.log = "Đã đổi dàn ly mới."
         self.update_components()
-        await interaction.response.edit_message(
-            embed=self.build_embed(), view=self
-        )
+        await interaction.response.edit_message(embed=self.build_embed(), view=self)
 
     async def on_lock(self, interaction: discord.Interaction):
         self.show_drink_gif = False
@@ -1453,56 +1461,34 @@ class DrunkGameView(discord.ui.View):
         self.phase = "PICK"
         self.log = "Đã xáo trộn 3 ly!"
         self.update_components()
-        await interaction.response.edit_message(
-            embed=self.build_embed(), view=self
-        )
+        await interaction.response.edit_message(embed=self.build_embed(), view=self)
 
     def make_target_glass_callback(self, glass_idx: int):
         async def callback(interaction: discord.Interaction):
             if self.pending_glass_card is None:
                 await interaction.response.defer()
                 return
-
             card_idx, card_key = self.pending_glass_card
             self.pending_glass_card = None
-            if (
-                0 <= card_idx < len(self.hand)
-                and self.hand[card_idx] == card_key
-            ):
-                self.hand.pop(card_idx)
-
+            hand = self.get_hand_for(interaction.user.id)
+            if 0 <= card_idx < len(hand) and hand[card_idx] == card_key:
+                hand.pop(card_idx)
             sup_lvl = self.profile["sup_lvl"]
-
             if card_key == "check":
                 self.peeked_glasses.add(glass_idx)
                 g = self.glasses[glass_idx]
                 mod_abv, mod_coins = self.glass_mods.get(glass_idx, (0, 0))
-                bonus_coins = sup_lvl * 2
-                self.p_coins += bonus_coins
+                self.add_coins_for(interaction.user.id, sup_lvl * 2)
                 eff_c = self.effective_drink_coins(g, mod_coins)
-                self.log = (
-                    f"🔍 Soi **Ly {glass_idx+1}**: {g['emoji']} **{g['name']}**"
-                    f" (`+{g['abv'] + mod_abv} ABV`,"
-                    f" **+{coin_text(eff_c)}**)."
-                )
+                self.log = f"🔍 Soi **Ly {glass_idx+1}**: {g['emoji']} **{g['name']}** (`+{g['abv'] + mod_abv} ABV`, **+{coin_text(eff_c)}**)."
             elif card_key == "surge":
                 add_abv = 10 + sup_lvl * 3
                 add_coins = 10 + sup_lvl * 4
                 cur_abv, cur_coins = self.glass_mods.get(glass_idx, (0, 0))
-                self.glass_mods[glass_idx] = (
-                    cur_abv + add_abv,
-                    cur_coins + add_coins,
-                )
-                self.log = (
-                    f"🔥 Ly {glass_idx+1} nhận `+{add_abv} ABV` &"
-                    f" **+{coin_text(add_coins)}."
-                )
-
+                self.glass_mods[glass_idx] = (cur_abv + add_abv, cur_coins + add_coins)
+                self.log = f"🔥 Ly {glass_idx+1} nhận `+{add_abv} ABV` & **+{coin_text(add_coins)}."
             self.update_components()
-            await interaction.response.edit_message(
-                embed=self.build_embed(), view=self
-            )
-
+            await interaction.response.edit_message(embed=self.build_embed(), view=self)
         return callback
 
     async def on_use_card(self, interaction: discord.Interaction):
@@ -1510,33 +1496,26 @@ class DrunkGameView(discord.ui.View):
         if not values:
             await interaction.response.defer()
             return
-
-        raw_val = values[0]
-        idx_str, card_key = raw_val.split(":")
+        idx_str, card_key = values[0].split(":")
         card_idx = int(idx_str)
-        card = get_card_info(card_key)
-
-        if self.p_intox < card["min_intox"]:
-            await interaction.response.send_message(
-                f"❌ Cần độ say ≥ {card['min_intox']} để dùng {card['name']}!",
-                ephemeral=True,
-            )
+        hand = self.get_hand_for(interaction.user.id)
+        if not (0 <= card_idx < len(hand)):
+            await interaction.response.defer()
             return
-
+        card = self.get_card_info_any(card_key)
+        if self.get_intox_for(interaction.user.id) < card["min_intox"]:
+            await interaction.response.send_message(f"❌ Cần độ say ≥ {card['min_intox']} để dùng {card['name']}!", ephemeral=True)
+            return
         if card_key in GLASS_TARGET_CARDS:
             self.pending_glass_card = (card_idx, card_key)
             self.log = f"🎯 Chọn ly để dùng **."
             self.update_components()
-            await interaction.response.edit_message(
-                embed=self.build_embed(), view=self
-            )
+            await interaction.response.edit_message(embed=self.build_embed(), view=self)
             return
 
         self.show_drink_gif = False
-        self.hand.pop(card_idx)
-        atk_lvl = self.profile["atk_lvl"]
-        heal_lvl = self.profile["heal_lvl"]
-        sup_lvl = self.profile["sup_lvl"]
+        hand.pop(card_idx)
+        atk_lvl, heal_lvl, sup_lvl = self.profile["atk_lvl"], self.profile["heal_lvl"], self.profile["sup_lvl"]
 
         if card_key == "cool_off":
             heal_amt = 20 + heal_lvl * 5
@@ -1544,19 +1523,14 @@ class DrunkGameView(discord.ui.View):
             self.add_p_max(-10)
             self.log = f"🧊 Giảm **{heal_amt}** say, ngưỡng còn **{self.p_max}**."
         elif card_key == "soul_transfer":
-            pct = min(0.60, 0.25 + atk_lvl * 0.03)
-            transfer = int(self.p_intox * pct)
+            transfer = int(self.p_intox * min(0.60, 0.25 + atk_lvl * 0.03))
             self.add_p_intox(-transfer, "p1")
             self.add_b_intox(transfer)
-            self.log = (
-                f"🔮 Chuyển **{transfer}** say sang Femme!\n{femme_line('forced')}"
-            )
+            self.log = f"🔮 Chuyển **{transfer}** say sang Femme!\n{femme_line('forced')}"
         elif card_key == "double_force":
             dmg = 15 + atk_lvl * 5
             self.add_b_intox(dmg)
-            self.log = (
-                f"🔔 Ép Femme thêm **{dmg} ABV**!\n{femme_line('forced')}"
-            )
+            self.log = f"🔔 Ép Femme thêm **{dmg} ABV**!\n{femme_line('forced')}"
         elif card_key == "sober_sip":
             heal_amt = 12 + heal_lvl * 4
             gain_coins = 5 + heal_lvl * 2
@@ -1567,9 +1541,7 @@ class DrunkGameView(discord.ui.View):
             dmg = 25 + atk_lvl * 8
             self.add_b_intox(dmg)
             self.add_p_intox(10, "p1")
-            self.log = (
-                f"🩸 Femme **+{dmg} ABV**, bạn **+10 ABV**.\n{femme_line('forced')}"
-            )
+            self.log = f"🩸 Femme **+{dmg} ABV**, bạn **+10 ABV**.\n{femme_line('forced')}"
         elif card_key == "cleanse_max":
             max_gain = 15 + sup_lvl * 4
             self.add_p_max(max_gain)
@@ -1582,9 +1554,7 @@ class DrunkGameView(discord.ui.View):
             dmg = 22 + atk_lvl * 7
             self.add_b_intox(dmg)
             self.add_p_intox(6, "p1")
-            self.log = (
-                f"🥀 Femme **+{dmg} ABV**, bạn **+6 ABV**.\n{femme_line('forced')}"
-            )
+            self.log = f"🥀 Femme **+{dmg} ABV**, bạn **+6 ABV**.\n{femme_line('forced')}"
         elif card_key == "glass_shatter":
             self.glass_mods.clear()
             self.p_coins += 8
@@ -1606,19 +1576,12 @@ class DrunkGameView(discord.ui.View):
             self.add_p_intox(8, "p1")
             self.log = f"👑 Nhận **+{coin_text(gain_coins)}**, bạn **+8 ABV**."
         elif card_key == "crimson_dividend":
-            pct = 0.10 + sup_lvl * 0.02
-            gain_coins = min(25, int(self.p_intox * pct))
+            gain_coins = min(25, int(self.p_intox * (0.10 + sup_lvl * 0.02)))
             self.p_coins += gain_coins
             self.log = f"🪙 Nhận **+{coin_text(gain_coins)}** từ độ say hiện tại."
         elif card_key == "mirror_reflux":
-            old_p = self.p_intox
-            old_b = self.b_intox
-            self.p_intox = min(PLAYER_MAX_CAP, old_b)
-            self.b_intox = min(self.b_max_cap, old_p)
-            self.log = (
-                f"🔄 Đảo độ say: Bạn `{self.p_intox}` ↔ Femme `{self.b_intox}`. "
-                f"{femme_line('forced')}"
-            )
+            self.p_intox, self.b_intox = min(PLAYER_MAX_CAP, self.b_intox), min(self.b_max_cap, self.p_intox)
+            self.log = f"🔄 Đảo độ say: Bạn `{self.p_intox}` ↔ Femme `{self.b_intox}`. {femme_line('forced')}"
         elif card_key == "iron_liver":
             max_gain = 20 + sup_lvl * 5
             heal_amt = 8 + heal_lvl * 2
@@ -1629,16 +1592,12 @@ class DrunkGameView(discord.ui.View):
             dmg = 30 + atk_lvl * 9
             self.add_b_intox(dmg)
             self.add_p_intox(14, "p1")
-            self.log = (
-                f"🔥 Femme **+{dmg} ABV**, bạn **+14 ABV**.\n{femme_line('forced')}"
-            )
+            self.log = f"🔥 Femme **+{dmg} ABV**, bạn **+14 ABV**.\n{femme_line('forced')}"
         elif card_key == "phantom_veil":
             gain_coins = 10 + sup_lvl * 3
             self.peeked_glasses.clear()
             self.p_coins += gain_coins
-            self.log = (
-                f"🌫️ Ẩn lại các ly đã soi, nhận **+{coin_text(gain_coins)}**."
-            )
+            self.log = f"🌫️ Ẩn lại các ly đã soi, nhận **+{coin_text(gain_coins)}**."
         elif card_key == "starlight_drop":
             gain_coins = 12 + sup_lvl * 3
             heal_amt = 8 + heal_lvl * 3
@@ -1651,35 +1610,26 @@ class DrunkGameView(discord.ui.View):
                 self.p_intox = min(PLAYER_MAX_CAP, avg)
             else:
                 self.b_intox = min(self.b_max_cap, avg)
-            self.log = (
-                f"⚖️ Cân bằng độ say về mức **{avg}**.\n{femme_line('forced')}"
-            )
+            self.log = f"⚖️ Cân bằng độ say về mức **{avg}**.\n{femme_line('forced')}"
         elif card_key == "viper_sting":
             dmg = 12 + atk_lvl * 4
             gain_coins = 8 + atk_lvl * 2
             self.add_b_intox(dmg)
             self.p_coins += gain_coins
-            self.log = (
-                f"🐍 Femme **+{dmg} ABV**, nhận **+{coin_text(gain_coins)}**.\n"
-                f"{femme_line('forced')}"
-            )
+            self.log = f"🐍 Femme **+{dmg} ABV**, nhận **+{coin_text(gain_coins)}**.\n{femme_line('forced')}"
         elif card_key == "nightcap_calm":
             heal_amt = 18 + heal_lvl * 5
             self.add_p_intox(-heal_amt, "p1")
             self.add_b_intox(-6)
-            self.log = (
-                f"🌙 Giảm **{heal_amt}** say cho bạn, Femme giảm **6** say."
-            )
+            self.log = f"🌙 Giảm **{heal_amt}** say cho bạn, Femme giảm **6** say."
         elif card_key == "wild_mix":
             if self.glass_mods:
                 items = list(self.glass_mods.values())
                 random.shuffle(items)
-                keys = list(self.glass_mods.keys())
-                self.glass_mods = dict(zip(keys, items))
+                self.glass_mods = dict(zip(self.glass_mods.keys(), items))
             self.log = "🎲 Đã trộn ngẫu nhiên các buff trên 3 ly."
         elif card_key == "ember_ward":
-            max_gain = 12 + sup_lvl * 3
-            self.add_p_max(max_gain)
+            self.add_p_max(12 + sup_lvl * 3)
             self.p_coins += 8
             self.log = f"🕯️ Ngưỡng lên **{self.p_max}**, nhận **+{coin_text(8)}**."
         elif card_key == "blood_moon_sip":
@@ -1687,9 +1637,7 @@ class DrunkGameView(discord.ui.View):
             self.add_p_intox(dmg, "p1")
             self.add_b_intox(dmg)
             self.p_coins += 12
-            self.log = (
-                f"🍷 Cả hai **+{dmg} ABV**, nhận **+{coin_text(12)}**.\n{femme_line('forced')}"
-            )
+            self.log = f"🍷 Cả hai **+{dmg} ABV**, nhận **+{coin_text(12)}**.\n{femme_line('forced')}"
         elif card_key == "arctic_tonic":
             heal_amt = 25 + heal_lvl * 6
             self.add_p_intox(-heal_amt, "p1")
@@ -1700,54 +1648,35 @@ class DrunkGameView(discord.ui.View):
             gain_coins = 14 + sup_lvl * 3
             self.add_b_intox(dmg)
             self.p_coins += gain_coins
-            self.log = (
-                f"⚡ Femme **+{dmg} ABV**, nhận **+{coin_text(gain_coins)}**.\n"
-                f"{femme_line('forced')}"
-            )
+            self.log = f"⚡ Femme **+{dmg} ABV**, nhận **+{coin_text(gain_coins)}**.\n{femme_line('forced')}"
 
         if await self.check_game_over(interaction):
             return
-
         self.update_components()
-        await interaction.response.edit_message(
-            embed=self.build_embed(), view=self
-        )
+        await interaction.response.edit_message(embed=self.build_embed(), view=self)
 
     def make_pick_callback(self, player_choice: int):
         async def callback(interaction: discord.Interaction):
             remaining = [i for i in range(3) if i != player_choice]
             boss_choice = random.choice(remaining)
-
-            p_drink = self.glasses[player_choice]
-            b_drink = self.glasses[boss_choice]
-
+            p_drink, b_drink = self.glasses[player_choice], self.glasses[boss_choice]
             p_mod_abv, p_mod_coins = self.glass_mods.get(player_choice, (0, 0))
             b_mod_abv, _ = self.glass_mods.get(boss_choice, (0, 0))
-
             p_abv_gain = p_drink["abv"] + p_mod_abv
             coins_gain = self.effective_drink_coins(p_drink, p_mod_coins)
             b_abv_gain = b_drink["abv"] + b_mod_abv
 
-            is_p2_actor = bool(
-                self.is_dual
-                and self.partner
-                and interaction.user.id == self.partner.id
-            )
-            actor_uid = (
-                self.partner.id
-                if is_p2_actor and self.partner
-                else self.player.id
-            )
+            is_p2_actor = self.actor_is_p2(interaction.user.id)
+            actor_uid = self.partner.id if is_p2_actor and self.partner else self.player.id
             target_key = "p2" if is_p2_actor else "p1"
 
             buff_note = ""
             red = self.storage.consume_drunk_buff_reduction(actor_uid)
             if red > 0:
                 actual_p_gain = max(2, p_abv_gain - red)
-                saved_pts = p_abv_gain - actual_p_gain
+                if p_abv_gain - actual_p_gain > 0:
+                    buff_note = f" *(Buff nhẹ giảm `-{p_abv_gain - actual_p_gain}` ABV)*"
                 p_abv_gain = actual_p_gain
-                if saved_pts > 0:
-                    buff_note = f" *(Buff nhẹ giảm `-{saved_pts}` ABV)*"
 
             self.add_p_intox(p_abv_gain, target_key)
             self.add_b_intox(b_abv_gain)
@@ -1758,325 +1687,32 @@ class DrunkGameView(discord.ui.View):
 
             femme_card_note = self.apply_femme_lethal_card()
             femme_card_line = f"\n{femme_card_note}" if femme_card_note else ""
-
-            base_log = (
+            self.log = (
                 f"**{interaction.user.display_name}** uống **Ly {player_choice+1}** "
-                f"({p_drink['name']} `+{p_abv_gain} ABV`{buff_note}, "
-                f"**+{coin_text(coins_gain)}**) • Femme **Ly {boss_choice+1}** "
-                f"({b_drink['name']} `+{b_abv_gain} ABV`).\n"
+                f"({p_drink['name']} `+{p_abv_gain} ABV`{buff_note}, **+{coin_text(coins_gain)}**) • "
+                f"Femme **Ly {boss_choice+1}** ({b_drink['name']} `+{b_abv_gain} ABV`).\n"
                 f"{femme_line('drink')}{femme_card_line}"
             )
-
-            self.log = base_log
             if await self.check_game_over(interaction):
                 return
-
             self.show_drink_gif = True
-            reward_txt = self.collect_reward_cards()
+            reward_txt = self.collect_reward_cards(actor_id=interaction.user.id)
             self.log = f"{self.log}\n🎁 Thưởng lượt: {reward_txt}"
-
-            if not self.pending_reward_cards:
+            pending = self.get_pending_rewards_for(interaction.user.id)
+            if not pending:
+                if self.is_dual and self.partner:
+                    self.current_actor_id = (
+                        self.partner.id if self.current_actor_id == self.player.id else self.player.id
+                    )
                 self.turn += 1
                 self.phase = "LOCK"
                 self.reroll_used = False
                 self.drew_this_turn = False
                 self.deal_glasses()
-
+                self._schedule_turn_skip_timer()
             self.update_components()
-            await interaction.response.edit_message(
-                embed=self.build_embed(), view=self
-            )
-
+            await interaction.response.edit_message(embed=self.build_embed(), view=self)
         return callback
 
     async def check_game_over(self, interaction: discord.Interaction) -> bool:
-        life_notes = self.consume_life_if_needed()
-        if life_notes:
-            self.log = self.log + "\n" + "\n".join(life_notes)
-
-        if self.is_destruction:
-            p_lost = (
-                (self.p_lives <= 0 and self.p2_lives <= 0)
-                if self.is_dual
-                else (self.p_lives <= 0)
-            )
-        else:
-            p1_lost = self.p_intox >= self.p_max
-            p2_lost = self.p2_intox >= self.p2_max if self.is_dual else False
-            p_lost = (p1_lost and p2_lost) if self.is_dual else p1_lost
-
-        b_lost = self.b_intox >= self.b_max
-
-        if not p_lost and not b_lost:
-            return False
-
-        self.clear_items()
-        embed = self.build_embed()
-
-        earned_xp = 25 + (self.p_intox // 5) + (self.b_intox // 5)
-        outcome: str | None = None
-        title_granted_p1 = False
-        title_granted_p2 = False
-        femme_lines = get_femme_action_lines()
-
-        if p_lost and b_lost:
-            embed.title = f"🤝 HÒA VÁN RƯỢU  •  {self.diff_cfg['label']}"
-            embed.description = (
-                f"Cả hai cùng chạm ngưỡng say ở **Lượt {self.turn}**!\n{DIVIDER}"
-            )
-            embed.color = discord.Color.light_grey()
-            embed.set_image(url=GIF_DRAW)
-        elif b_lost:
-            outcome = "win"
-            if self.is_destruction:
-                self.p_coins = DESTRUCTION_WIN_COINS
-                if self.is_dual:
-                    self.p2_coins = DESTRUCTION_WIN_COINS
-                title_granted_p1 = self.storage.grant_destruction_title(
-                    self.player.id
-                )
-                if self.is_dual and self.partner:
-                    title_granted_p2 = self.storage.grant_destruction_title(
-                        self.partner.id
-                    )
-                earned_xp += 120
-                title_line = (
-                    f"\n🏅 **Danh hiệu nhận được:** **{DESTRUCTION_TITLE_LABEL}**"
-                    + (
-                        " *(Mới mở khoá!)*"
-                        if (title_granted_p1 or title_granted_p2)
-                        else " *(Đã sở hữu)*"
-                    )
-                )
-                embed.title = (
-                    f"🏆 CHIẾN THẮNG (+{coin_text(f'{DESTRUCTION_WIN_COINS:,}')}"
-                    f"/người)  •  {self.diff_cfg['label']}"
-                )
-            else:
-                win_bonus = self.diff_cfg["win_bonus_coins"]
-                self.p_coins += win_bonus
-                if self.is_dual:
-                    self.p2_coins += win_bonus
-                earned_xp += 45
-                title_line = ""
-                embed.title = (
-                    f"🏆 CHIẾN THẮNG (+{coin_text(win_bonus)})"
-                    f"  •  {self.diff_cfg['label']}"
-                )
-
-            embed.description = (
-                "Femme đã thua cuộc, linh hồn của Femme đã bị khuất phục.\n"
-                f"{random.choice(femme_lines['femme_lose'])}{title_line}\n{DIVIDER}"
-            )
-            embed.color = discord.Color.green()
-            embed.set_image(url=GIF_WIN)
-        else:
-            outcome = "lose"
-            if self.is_destruction:
-                self.p_coins = DESTRUCTION_LOSE_CONSOLATION_COINS
-                if self.is_dual:
-                    self.p2_coins = DESTRUCTION_LOSE_CONSOLATION_COINS
-                earned_xp += 20
-                mock_line = random.choice(femme_lines["destruction_mock"])
-                embed.title = (
-                    f"💀 GỤC NGÃ (+{coin_text(DESTRUCTION_LOSE_CONSOLATION_COINS)})"
-                    f"  •  {self.diff_cfg['label']}"
-                )
-                embed.description = (
-                    f"{mock_line}\n"
-                    f"🎁 **Quà an ủi:** **+{coin_text(DESTRUCTION_LOSE_CONSOLATION_COINS)}**\n{DIVIDER}"
-                )
-            else:
-                lost_match_coins = self.p_coins
-                if self.diff_cfg["lose_wipe_match_coins"]:
-                    self.p_coins = 0
-                    if self.is_dual:
-                        self.p2_coins = 0
-                    lose_note = (
-                        f"\n💸 **{self.diff_cfg['label']}:** Mất trắng "
-                        f"{get_coin_emoji()} của ván này "
-                        f"(**{coin_text(lost_match_coins)}**)."
-                    )
-                else:
-                    lose_note = ""
-                embed.title = f"💀 GỤC NGÃ  •  {self.diff_cfg['label']}"
-                embed.description = (
-                    "Femme đã thắng, linh hồn của bạn đã thuộc về Femme\n"
-                    f"{random.choice(femme_lines['femme_win'])}{lose_note}\n{DIVIDER}"
-                )
-            embed.color = discord.Color.red()
-            embed.set_image(url=GIF_LOSE)
-
-        updated = self.storage.record_match(
-            user_id=self.player.id,
-            earned_coins=self.p_coins,
-            earned_xp=earned_xp,
-            outcome=outcome,
-            game_mode="drunk",
-        )
-        if self.is_dual and self.partner:
-            self.storage.record_match(
-                user_id=self.partner.id,
-                earned_coins=self.p2_coins,
-                earned_xp=earned_xp,
-                outcome=outcome,
-                game_mode="drunk",
-            )
-
-        lvl_text = (
-            f"⬆️ **Lên thêm `+{updated['leveled_up']}` cấp!**\n"
-            if updated["leveled_up"] > 0
-            else ""
-        )
-        unlock_line = (
-            f"\n{format_bj_unlock_notice(updated['coins'])}"
-            if updated.get("just_unlocked_bj")
-            else ""
-        )
-        embed.add_field(
-            name="💾 Tổng Kết Ván Đấu",
-            value=(
-                f"{lvl_text}"
-                f"⭐ **Cấp độ:** **Lv.{updated['level']}** "
-                f"(`{updated['xp']}/{updated['xp_next']}` XP)\n"
-                f"🎁 **Thưởng ván:** **+{coin_text(self.p_coins)}**  •  "
-                f"💳 **Ví hiện tại:** **{coin_text(updated['coins'])}**\n"
-                f"✨ **Kinh nghiệm nhận:** **`+{earned_xp}`** XP{unlock_line}"
-            ),
-            inline=False,
-        )
-
-        await interaction.response.edit_message(embed=embed, view=self)
-        self.stop()
-        return True
-
-
-class DrunkDifficultySelectView(discord.ui.View):
-
-    def __init__(
-        self,
-        storage: DrunkStorage,
-        player: discord.User,
-        profile: dict,
-    ):
-        super().__init__(timeout=60)
-        self.storage = storage
-        self.player = player
-        self.profile = profile
-
-        btn_easy = discord.ui.Button(
-            label="🟢 Dễ",
-            style=discord.ButtonStyle.success,
-            row=0,
-        )
-        btn_easy.callback = self.make_start_callback("easy")
-        self.add_item(btn_easy)
-
-        btn_lethal = discord.ui.Button(
-            label="💀 Chết Chóc",
-            style=discord.ButtonStyle.danger,
-            row=0,
-        )
-        btn_lethal.callback = self.make_start_callback("lethal")
-        self.add_item(btn_lethal)
-
-        btn_destruction = discord.ui.Button(
-            label="💥 Huỷ Diệt",
-            style=discord.ButtonStyle.danger,
-            row=0,
-        )
-        btn_destruction.callback = self.make_start_callback("destruction")
-        self.add_item(btn_destruction)
-
-    def build_select_embed(self) -> discord.Embed:
-        embed = discord.Embed(
-            title="🍷 CHỌN ĐỘ KHÓ BÀN RƯỢU",
-            description=(
-                f"Khách mời: {self.player.mention}  •  **Lv.{self.profile['level']}**\n"
-                f"{DIVIDER}"
-            ),
-            color=discord.Color.gold(),
-        )
-        embed.add_field(
-            name=f"{DRUNK_DIFFICULTIES['easy']['label']}  •  Khởi Đầu Thoải Mái",
-            value=DRUNK_DIFFICULTIES["easy"]["desc"],
-            inline=False,
-        )
-        embed.add_field(
-            name=f"{DRUNK_DIFFICULTIES['lethal']['label']}  •  Rủi Ro Cao",
-            value=DRUNK_DIFFICULTIES["lethal"]["desc"],
-            inline=False,
-        )
-        embed.add_field(
-            name=(
-                f"{DRUNK_DIFFICULTIES['destruction']['label']}  •  "
-                f"Solo / Dual • {DESTRUCTION_LIVES} Mạng"
-            ),
-            value=DRUNK_DIFFICULTIES["destruction"]["desc"],
-            inline=False,
-        )
-        embed.set_thumbnail(url=FEMME_GIF_IDLE)
-        return embed
-
-    async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.user.id != self.player.id:
-            await interaction.response.send_message(
-                "Hãy gõ `/drunk` để mở bàn rượu của riêng bạn!", ephemeral=True
-            )
-            return False
-        return True
-
-    def make_start_callback(self, diff_key: str):
-        async def callback(interaction: discord.Interaction):
-            self.stop()
-            if diff_key == "destruction":
-                lobby = DrunkDualLobbyView(
-                    self.storage, self.player, self.profile
-                )
-                await interaction.response.edit_message(
-                    embed=lobby.build_lobby_embed(), view=lobby
-                )
-                return
-            game_view = DrunkGameView(
-                self.storage, self.player, self.profile, difficulty=diff_key
-            )
-            await interaction.response.edit_message(
-                embed=game_view.build_embed(), view=game_view
-            )
-
-        return callback
-
-
-# ==========================================
-# 6. COG & ĐIỂM VÀO EXTENSION
-# ==========================================
-class DrunkFeatureCog(commands.Cog):
-
-    def __init__(self, bot: commands.Bot):
-        self.bot = bot
-        self.storage = DrunkStorage(bot)
-
-    @app_commands.command(
-        name="drunk",
-        description="Bắt đầu ván đấu với Femme (chọn độ khó: Dễ, Chết Chóc hoặc Huỷ Diệt)",
-    )
-    async def drunk_command(self, interaction: discord.Interaction):
-        self.storage.ensure_ready()
-        profile = self.storage.get_player(
-            interaction.user.id,
-            interaction.user.display_name,
-            get_user_avatar_url(interaction.user),
-            username=interaction.user.name,
-        )
-        select_view = DrunkDifficultySelectView(
-            self.storage, interaction.user, profile
-        )
-        await interaction.response.send_message(
-            embed=select_view.build_select_embed(), view=select_view
-        )
-
-
-async def setup(bot: commands.Bot):
-    cog = DrunkFeatureCog(bot)
-    cog.storage.ensure_ready()
-    await bot.add_cog(cog)
+        return False

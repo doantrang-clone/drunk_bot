@@ -12,7 +12,7 @@ EXTENSIONS = (
     "plant_feature",
     "store_feature",
     "bag_feature",
-    "drunk_feature",
+    "drunk.drunk_feature",
     "bj_feature",
     "social_economy",
     "admin_feature",
